@@ -1,5 +1,7 @@
 # Rust
 /target
+frontends/**/target/
+frontends/**/Cargo.lock
 **/*.rs.bk
 Cargo.lock
 

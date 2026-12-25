@@ -12,7 +12,7 @@ pub mod vdp;
 use bus::{MemoryBus, WORK_RAM_BYTES};
 use clock::{MasterClock, MCLK_ACTIVE_WINDOW, MCLK_HBLANK_WINDOW};
 use cpu_m68k::M68k;
-use input::PadState;
+use input::{ControllerPort, PadState, PadType};
 use rom::{crc32_ieee, Region, RomHeader};
 use savestate::{SaveStateHeader, SAVESTATE_VERSION};
 use std::collections::VecDeque;
@@ -99,6 +99,7 @@ impl GenEmu {
     pub fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<RomHeader, GenEmuError> {
         let parsed = RomHeader::parse(rom_bytes)?;
         self.bus.load_rom(rom_bytes);
+        self.bus.region = parsed.region;
         self.header = Some(parsed.clone());
         self.reset(true);
         Ok(parsed)
@@ -131,6 +132,16 @@ impl GenEmu {
     pub fn set_input(&mut self, port: usize, buttons: u16) {
         if let Some(pad) = self.pads.get_mut(port) {
             pad.set(buttons);
+        }
+        if let Some(io_port) = self.bus.ports.get_mut(port) {
+            io_port.set_buttons(buttons);
+        }
+    }
+
+    pub fn set_pad_type(&mut self, port: usize, pad_type: PadType) {
+        if let Some(io_port) = self.bus.ports.get_mut(port) {
+            io_port.pad_type = pad_type;
+            io_port.reset();
         }
     }
 
@@ -207,6 +218,10 @@ impl GenEmu {
             self.bus.vdp.current_h_counter = 0xE8;
             let hblank_ticks = self.clock.step_mclk(MCLK_HBLANK_WINDOW);
             self.run_m68k_budget(hblank_ticks.m68k);
+
+            // 5. Controller 6-button idle timeout (resets step after 25 idle scanlines)
+            self.bus.ports[0].tick_scanline();
+            self.bus.ports[1].tick_scanline();
         }
 
         let samples_per_frame = (f64::from(self.sample_rate) / region.fps()).round() as usize;
@@ -293,6 +308,16 @@ impl GenEmu {
         p.push(u8::from(self.bus.vdp.hint_irq_pending));
         p.push(self.bus.vdp.hint_counter);
 
+        // I/O Controller Ports
+        for port in self.bus.ports {
+            p.push(port.pad_type as u8);
+            p.push(port.data_latch);
+            p.push(port.ctrl);
+            p.extend_from_slice(&port.buttons.to_le_bytes());
+            p.push(port.step);
+            p.push(port.timeout_lines);
+        }
+
         let state_hdr = SaveStateHeader {
             version: SAVESTATE_VERSION,
             region: hdr.region,
@@ -320,7 +345,8 @@ impl GenEmu {
             + VRAM_BYTES
             + (CRAM_WORDS * 2)
             + (VSRAM_WORDS * 2)
-            + 19;
+            + 19
+            + 14;
         if p.len() != expected_len {
             return Err(GenEmuError::InvalidSaveState("unexpected payload size"));
         }
@@ -416,6 +442,24 @@ impl GenEmu {
         let hint_irq_pending = read_u8(p, &mut pos) != 0;
         let hint_counter = read_u8(p, &mut pos);
 
+        let mut ports = [ControllerPort::default(); 2];
+        for port in &mut ports {
+            let pad_type = PadType::from_byte(read_u8(p, &mut pos))?;
+            let data_latch = read_u8(p, &mut pos);
+            let ctrl = read_u8(p, &mut pos);
+            let buttons = read_u16(p, &mut pos);
+            let step = read_u8(p, &mut pos);
+            let timeout_lines = read_u8(p, &mut pos);
+            *port = ControllerPort {
+                pad_type,
+                data_latch,
+                ctrl,
+                buttons,
+                step,
+                timeout_lines,
+            };
+        }
+
         debug_assert_eq!(pos, expected_len);
 
         // Commit atomically
@@ -450,6 +494,9 @@ impl GenEmu {
         self.bus.vdp.vint_irq_pending = vint_irq_pending;
         self.bus.vdp.hint_irq_pending = hint_irq_pending;
         self.bus.vdp.hint_counter = hint_counter;
+        self.bus.ports = ports;
+        self.pads[0].set(ports[0].buttons);
+        self.pads[1].set(ports[1].buttons);
         self.active_width = self.bus.vdp.active_width();
         self.active_height = self.bus.vdp.active_height();
         Ok(())
@@ -676,5 +723,29 @@ mod tests {
             assert_eq!(emu.frame_index, expected_frame);
             assert_eq!(emu.bus.read_u16_be(0xFF_0000), 0xCAFE);
         }
+    }
+
+    #[test]
+    fn io_bus_version_register_and_6button_port_word_mirroring() {
+        let mut bus = MemoryBus::new();
+        bus.region = Region::NtscJ;
+        assert_eq!(bus.read_u8(0xA1_0001), 0x20);
+        assert_eq!(bus.read_u16_be(0xA1_0000), 0x2020);
+        bus.region = Region::NtscU;
+        assert_eq!(bus.read_u8(0xA1_0001), 0xA0);
+        bus.region = Region::Pal;
+        assert_eq!(bus.read_u8(0xA1_0001), 0xE0);
+
+        bus.ports[0].set_buttons(buttons::MODE | buttons::Y);
+        bus.write_u16_be(0xA1_0008, 0x0040);
+        bus.write_u16_be(0xA1_0002, 0x0040);
+        bus.write_u16_be(0xA1_0002, 0x0000);
+        bus.write_u16_be(0xA1_0002, 0x0040);
+        bus.write_u16_be(0xA1_0002, 0x0000);
+        bus.write_u16_be(0xA1_0002, 0x0040);
+        bus.write_u16_be(0xA1_0002, 0x0000);
+        assert_eq!(bus.read_u8(0xA1_0003) & 0x0F, 0x00);
+        bus.write_u16_be(0xA1_0002, 0x0040);
+        assert_eq!(bus.read_u8(0xA1_0003) & 0x0F, 0x05);
     }
 }
