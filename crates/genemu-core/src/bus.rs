@@ -28,7 +28,7 @@ impl MemoryBus {
     pub fn load_rom(&mut self, rom_bytes: &[u8]) {
         self.rom.clear();
         self.rom.extend_from_slice(rom_bytes);
-        if self.rom.len() % 2 != 0 {
+        if !self.rom.len().is_multiple_of(2) {
             self.rom.push(0);
         }
         self.clear_ram();
@@ -68,6 +68,17 @@ impl MemoryBus {
         let [hi, lo] = value.to_be_bytes();
         self.write_u8(addr, hi);
         self.write_u8(addr.wrapping_add(1), lo);
+    }
+
+    pub fn read_u32_be(&self, addr: u32) -> u32 {
+        let hi = u32::from(self.read_u16_be(addr));
+        let lo = u32::from(self.read_u16_be(addr.wrapping_add(2)));
+        (hi << 16) | lo
+    }
+
+    pub fn write_u32_be(&mut self, addr: u32, value: u32) {
+        self.write_u16_be(addr, (value >> 16) as u16);
+        self.write_u16_be(addr.wrapping_add(2), value as u16);
     }
 
     pub fn work_ram(&self) -> &[u8] {
