@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -82,7 +83,10 @@ import kotlin.math.sin
 object SegaLayout {
     const val VIEWPORT_ASPECT = 4f / 3f
     const val MIN_BEZEL_WIDTH_DP = 172f
+    // Original thumb-zone vertical center: controls sit ~62% down the screen.
     const val THUMB_CENTER_FRACTION = 0.62f
+    /** Horizontal inward shift from each bezel's center toward the screen center. */
+    const val CONTROL_INWARD_SHIFT_DP = 48f
 
     const val DPAD_DIAMETER_DP = 156f
     const val DPAD_DEADZONE = 0.18f
@@ -115,6 +119,29 @@ object SegaLayout {
         val bezelW = ((w - viewportW) / 2f).coerceAtLeast(0f)
         return Columns(viewportWidthDp = viewportW, viewportHeightDp = viewportH, bezelWidthDp = bezelW)
     }
+
+    /** D-pad center X shifted inward from the left bezel center toward the window center. */
+    fun leftControlCenterXDp(bezelWidthDp: Float): Float = bezelWidthDp / 2f + CONTROL_INWARD_SHIFT_DP
+
+    /** Face cluster center X shifted inward from the right bezel center toward the window center. */
+    fun rightControlCenterXDp(windowWidthDp: Float, bezelWidthDp: Float): Float =
+        windowWidthDp - bezelWidthDp / 2f - CONTROL_INWARD_SHIFT_DP
+
+    /** Classic side-bezel D-pad center, respecting the left display cutout inset. */
+    fun bezelDpadCenterXDp(bezelWidthDp: Float, cutoutLeftDp: Float): Float {
+        val available = (bezelWidthDp - cutoutLeftDp).coerceAtLeast(1f)
+        return cutoutLeftDp + available / 2f
+    }
+
+    /** Classic side-bezel face-cluster center, respecting the right display cutout inset. */
+    fun bezelFaceCenterXDp(windowWidthDp: Float, bezelWidthDp: Float, cutoutRightDp: Float): Float {
+        val available = (bezelWidthDp - cutoutRightDp).coerceAtLeast(1f)
+        return windowWidthDp - bezelWidthDp + available / 2f
+    }
+
+    /** Scale factor keeping the face cluster inside the available horizontal span. */
+    fun faceClusterScale(clusterWidthDp: Float, availableWidthDp: Float): Float =
+        minOf(1f, ((availableWidthDp - 4f) / clusterWidthDp).coerceAtLeast(0.4f))
 
     /** Sega disc diameter: spec 148-160 dp on phones, shrinking defensively on tiny displays. */
     fun dpadDiameterDp(bezelWidthDp: Float, bezelHeightDp: Float): Float {
@@ -261,10 +288,9 @@ object SegaLayout {
 }
 
 /**
- * Full-screen 3-column gameplay overlay: `Left Bezel | Centered 4:3 Viewport | Right Bezel`.
- *
- * The center column hosts [viewport] at an exact 4:3 size, and every HUD pixel and touch control
- * lives inside the side bezels, so nothing can ever bleed over the VDP surface.
+ * Full-window gameplay overlay with a centered 4:3 VDP viewport and side-bezel HUD/Menu chrome.
+ * Touch controls support both an inward mode (shifted toward screen center and floating above the
+ * side edges of the viewport) and a classic bezel mode (contained inside the cutout-safe bezels).
  */
 @Composable
 fun SegaTouchOverlay(
@@ -275,11 +301,13 @@ fun SegaTouchOverlay(
     statusMessage: String,
     showTouchControls: Boolean,
     sixButtonMode: Boolean,
+    inwardOverlay: Boolean,
     crtEnabled: Boolean,
     onOpenRom: () -> Unit,
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
     onToggleCrt: () -> Unit,
+    onToggleInwardOverlay: () -> Unit,
     onReset: () -> Unit,
     onToggleSixButtonMode: () -> Unit,
     onTouchMaskChange: (Int) -> Unit,
@@ -308,24 +336,78 @@ fun SegaTouchOverlay(
     DisposableEffect(Unit) {
         onDispose { currentOnTouchMaskChange(0) }
     }
+    var menuOpen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier.background(Brush.verticalGradient(listOf(Color(0xFF090D14), Color(0xFF030509)))),
     ) {
         val columns = SegaLayout.computeColumns(maxWidth.value, maxHeight.value)
+
+        // 1. Centered 4:3 VDP viewport.
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .width(columns.viewportWidthDp.dp)
+                .height(columns.viewportHeightDp.dp)
+                .background(Color.Black),
+        ) {
+            viewport()
+        }
+
+        // 2. Side-bezel chrome: compact HUD on the left, Menu button/panel on the right.
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SegaLeftBezel(
+            SegaLeftHud(
+                hudTitle = hudTitle,
+                liveFps = liveFps,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
+            )
+            Spacer(
+                modifier = Modifier
+                    .width(columns.viewportWidthDp.dp)
+                    .fillMaxHeight(),
+            )
+            SegaRightBezel(
                 hudTitle = hudTitle,
-                liveFps = liveFps,
-                controlsVisible = showTouchControls,
+                sixButtonMode = sixButtonMode,
+                inwardOverlay = inwardOverlay,
+                crtEnabled = crtEnabled,
+                regionLabel = regionLabel,
+                crc32Hex = crc32Hex,
+                statusMessage = statusMessage,
+                menuOpen = menuOpen,
+                onToggleMenu = { menuOpen = !menuOpen },
+                onCloseMenu = { menuOpen = false },
+                onOpenRom = onOpenRom,
+                onQuickSave = onQuickSave,
+                onQuickLoad = onQuickLoad,
+                onToggleCrt = onToggleCrt,
+                onToggleInwardOverlay = onToggleInwardOverlay,
+                onReset = onReset,
+                onToggleSixButtonMode = onToggleSixButtonMode,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+        }
+
+        // 3. Touch controls drawn above the viewport in either inward or classic bezel mode.
+        if (showTouchControls) {
+            SegaControlsOverlay(
+                columns = columns,
+                windowWidthDp = maxWidth.value,
+                windowHeightDp = maxHeight.value,
+                sixButtonMode = sixButtonMode,
+                inwardOverlay = inwardOverlay,
+                showFaceControls = !menuOpen,
                 dpadMask = dpadMask,
                 modeMask = modeMask,
+                startMask = startMask,
+                faceMask = faceMask,
                 onDpadMaskChange = { next ->
                     dpadMask = next
                     publishTouchMask()
@@ -334,28 +416,6 @@ fun SegaTouchOverlay(
                     modeMask = next
                     publishTouchMask()
                 },
-            )
-            Box(
-                modifier = Modifier
-                    .width(columns.viewportWidthDp.dp)
-                    .height(columns.viewportHeightDp.dp)
-                    .background(Color.Black),
-            ) {
-                viewport()
-            }
-            SegaRightBezel(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                hudTitle = hudTitle,
-                controlsVisible = showTouchControls,
-                sixButtonMode = sixButtonMode,
-                crtEnabled = crtEnabled,
-                startMask = startMask,
-                faceMask = faceMask,
-                regionLabel = regionLabel,
-                crc32Hex = crc32Hex,
-                statusMessage = statusMessage,
                 onStartMaskChange = { next ->
                     startMask = next
                     publishTouchMask()
@@ -364,39 +424,21 @@ fun SegaTouchOverlay(
                     faceMask = next
                     publishTouchMask()
                 },
-                onOpenRom = onOpenRom,
-                onQuickSave = onQuickSave,
-                onQuickLoad = onQuickLoad,
-                onToggleCrt = onToggleCrt,
-                onReset = onReset,
-                onToggleSixButtonMode = onToggleSixButtonMode,
             )
         }
     }
 }
 
 @Composable
-private fun SegaLeftBezel(
+private fun SegaLeftHud(
     hudTitle: String,
     liveFps: Double,
-    controlsVisible: Boolean,
-    dpadMask: Int,
-    modeMask: Int,
-    onDpadMaskChange: (Int) -> Unit,
-    onModeMaskChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(
         modifier = modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Left)),
     ) {
         val widthDp = maxWidth.value
-        val heightDp = maxHeight.value
-        val dpadSize = SegaLayout.dpadDiameterDp(widthDp, heightDp)
-        val centerX = widthDp / 2f
-        val maxDpadTop = (heightDp - dpadSize - 8f).coerceAtLeast(0f)
-        val dpadTop = (heightDp * SegaLayout.THUMB_CENTER_FRACTION - dpadSize / 2f).coerceIn(0f, maxDpadTop)
-        val dpadLeft = ((widthDp - dpadSize) / 2f).coerceAtLeast(0f)
-
         val hudText = if (hudTitle.isBlank()) "NO ROM" else hudTitle.uppercase(Locale.ROOT)
         val fpsText = if (liveFps > 0.0) {
             String.format(Locale.ROOT, "%.1f fps", liveFps)
@@ -432,30 +474,129 @@ private fun SegaLeftBezel(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
 
-        if (controlsVisible) {
-            val modeW = 48f
-            val modeH = 24f
-            val hudClearance = 52f
-            val modeTop = (dpadTop - 12f - modeH).coerceAtLeast(hudClearance)
-            val modeLeft = (centerX - modeW / 2f).coerceIn(4f, (widthDp - modeW - 4f).coerceAtLeast(4f))
-            HoldPill(
-                label = "MODE",
-                pressed = modeMask != 0,
-                onPressedChange = { pressed -> onModeMaskChange(if (pressed) InputMapper.BTN_MODE else 0) },
-                fontSize = 8.5.sp,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = modeLeft.dp, y = modeTop.dp)
-                    .size(width = modeW.dp, height = modeH.dp),
+/**
+ * Touch controls layer. In inward mode the D-pad and face cluster float above the viewport edges,
+ * shifted toward screen center; in classic mode they stay fully inside their cutout-safe bezels.
+ * Both modes keep the original ~62% vertical thumb-zone placement.
+ */
+@Composable
+private fun SegaControlsOverlay(
+    columns: SegaLayout.Columns,
+    windowWidthDp: Float,
+    windowHeightDp: Float,
+    sixButtonMode: Boolean,
+    inwardOverlay: Boolean,
+    showFaceControls: Boolean,
+    dpadMask: Int,
+    modeMask: Int,
+    startMask: Int,
+    faceMask: Int,
+    onDpadMaskChange: (Int) -> Unit,
+    onModeMaskChange: (Int) -> Unit,
+    onStartMaskChange: (Int) -> Unit,
+    onFaceMaskChange: (Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val cutout = WindowInsets.displayCutout
+    val cutoutLeftDp = with(density) { cutout.getLeft(density, layoutDirection).toDp().value }
+    val cutoutRightDp = with(density) { cutout.getRight(density, layoutDirection).toDp().value }
+    val minSafeX = cutoutLeftDp + 2f
+    val maxSafeX = (windowWidthDp - cutoutRightDp - 2f).coerceAtLeast(minSafeX)
+
+    val leftAvailableDp = (columns.bezelWidthDp - cutoutLeftDp).coerceAtLeast(1f)
+    val rightAvailableDp = (columns.bezelWidthDp - cutoutRightDp).coerceAtLeast(1f)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Sega 8-way disc: 156 dp inward mode, or classic cutout-fit disc inside the left bezel.
+        val dpadSize = if (inwardOverlay) {
+            SegaLayout.dpadDiameterDp(columns.bezelWidthDp, windowHeightDp)
+        } else {
+            SegaLayout.dpadDiameterDp(leftAvailableDp, windowHeightDp)
+        }
+        val dpadRadius = dpadSize / 2f
+        val preferredDpadCenterX = if (inwardOverlay) {
+            SegaLayout.leftControlCenterXDp(columns.bezelWidthDp)
+        } else {
+            SegaLayout.bezelDpadCenterXDp(columns.bezelWidthDp, cutoutLeftDp)
+        }
+        val dpadCenterXDp = preferredDpadCenterX.coerceIn(
+            minSafeX + dpadRadius,
+            (maxSafeX - dpadRadius).coerceAtLeast(minSafeX + dpadRadius),
+        )
+        val maxDpadTop = (windowHeightDp - dpadSize - 8f).coerceAtLeast(0f)
+        val dpadTop = (windowHeightDp * SegaLayout.THUMB_CENTER_FRACTION - dpadRadius)
+            .coerceIn(0f, maxDpadTop)
+        val dpadLeft = (dpadCenterXDp - dpadRadius).coerceAtLeast(0f)
+
+        val modeW = 48f
+        val modeH = 24f
+        val modeTop = (dpadTop - 12f - modeH).coerceAtLeast(52f)
+        val modeLeft = (dpadCenterXDp - modeW / 2f).coerceIn(
+            minSafeX,
+            (maxSafeX - modeW).coerceAtLeast(minSafeX),
+        )
+        HoldPill(
+            label = "MODE",
+            pressed = modeMask != 0,
+            onPressedChange = { pressed -> onModeMaskChange(if (pressed) InputMapper.BTN_MODE else 0) },
+            fontSize = 8.5.sp,
+            modifier = Modifier
+                .offset(x = modeLeft.dp, y = modeTop.dp)
+                .size(width = modeW.dp, height = modeH.dp),
+        )
+        SegaDpad(
+            mask = dpadMask,
+            onMaskChange = onDpadMaskChange,
+            modifier = Modifier
+                .offset(x = dpadLeft.dp, y = dpadTop.dp)
+                .size(dpadSize.dp),
+        )
+
+        if (showFaceControls) {
+            val cluster = remember(sixButtonMode) {
+                SegaLayout.faceCluster(threeButtonMode = !sixButtonMode)
+            }
+            val clusterSpanDp = if (inwardOverlay) columns.bezelWidthDp else rightAvailableDp
+            val clusterScale = SegaLayout.faceClusterScale(cluster.widthDp, clusterSpanDp)
+            val clusterW = cluster.widthDp * clusterScale
+            val clusterH = cluster.heightDp * clusterScale
+            val preferredClusterCenterX = if (inwardOverlay) {
+                SegaLayout.rightControlCenterXDp(windowWidthDp, columns.bezelWidthDp)
+            } else {
+                SegaLayout.bezelFaceCenterXDp(windowWidthDp, columns.bezelWidthDp, cutoutRightDp)
+            }
+            val clusterCenterXDp = preferredClusterCenterX.coerceIn(
+                minSafeX + clusterW / 2f,
+                (maxSafeX - clusterW / 2f).coerceAtLeast(minSafeX + clusterW / 2f),
             )
-            SegaDpad(
-                mask = dpadMask,
-                onMaskChange = onDpadMaskChange,
+            val clusterLeft = clusterCenterXDp - clusterW / 2f
+            val clusterTop = (windowHeightDp * SegaLayout.THUMB_CENTER_FRACTION - clusterH / 2f)
+                .coerceIn(0f, (windowHeightDp - clusterH - 6f).coerceAtLeast(0f))
+
+            val startW = 58f
+            val startH = 28f
+            val startLeft = (clusterCenterXDp - startW / 2f).coerceIn(
+                minSafeX,
+                (maxSafeX - startW).coerceAtLeast(minSafeX),
+            )
+            val startTop = (clusterTop - 8f - startH).coerceAtLeast(48f)
+            SegaStartButton(
+                pressed = startMask != 0,
+                onPressedChange = { pressed -> onStartMaskChange(if (pressed) InputMapper.BTN_START else 0) },
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = dpadLeft.dp, y = dpadTop.dp)
-                    .size(dpadSize.dp),
+                    .offset(x = startLeft.dp, y = startTop.dp)
+                    .size(width = startW.dp, height = startH.dp),
+            )
+            FaceClusterCanvas(
+                cluster = cluster,
+                scale = clusterScale,
+                pressedMask = faceMask,
+                onMaskChange = onFaceMaskChange,
+                modifier = Modifier.offset(x = clusterLeft.dp, y = clusterTop.dp),
             )
         }
     }
@@ -464,49 +605,32 @@ private fun SegaLeftBezel(
 @Composable
 private fun SegaRightBezel(
     hudTitle: String,
-    controlsVisible: Boolean,
     sixButtonMode: Boolean,
+    inwardOverlay: Boolean,
     crtEnabled: Boolean,
-    startMask: Int,
-    faceMask: Int,
     regionLabel: String,
     crc32Hex: String,
     statusMessage: String,
-    onStartMaskChange: (Int) -> Unit,
-    onFaceMaskChange: (Int) -> Unit,
+    menuOpen: Boolean,
+    onToggleMenu: () -> Unit,
+    onCloseMenu: () -> Unit,
     onOpenRom: () -> Unit,
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
     onToggleCrt: () -> Unit,
+    onToggleInwardOverlay: () -> Unit,
     onReset: () -> Unit,
     onToggleSixButtonMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
     BoxWithConstraints(
         modifier = modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right)),
     ) {
-        val widthDp = maxWidth.value
-        val heightDp = maxHeight.value
-        val cluster = remember(sixButtonMode) {
-            SegaLayout.faceCluster(threeButtonMode = !sixButtonMode)
-        }
-        val clusterScale = minOf(1f, ((widthDp - 4f) / cluster.widthDp).coerceAtLeast(0.4f))
-        val clusterW = cluster.widthDp * clusterScale
-        val clusterH = cluster.heightDp * clusterScale
-        val clusterLeft = ((widthDp - clusterW) / 2f).coerceAtLeast(0f)
-        val clusterTop = (heightDp * SegaLayout.THUMB_CENTER_FRACTION - clusterH / 2f)
-            .coerceIn(0f, (heightDp - clusterH - 6f).coerceAtLeast(0f))
-        val startW = 58f
-        val startH = 28f
-        val startLeft = ((widthDp - startW) / 2f).coerceIn(2f, (widthDp - startW - 2f).coerceAtLeast(2f))
-        val startTop = (clusterTop - 8f - startH).coerceAtLeast(48f)
-
         // Top-right Menu pill (44x32 dp) tucked into the bezel corner.
         SegaMenuButton(
             label = if (menuOpen) "CLOSE" else "MENU",
             active = menuOpen,
-            onClick = { menuOpen = !menuOpen },
+            onClick = onToggleMenu,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 10.dp, end = 8.dp)
@@ -517,41 +641,25 @@ private fun SegaRightBezel(
             MenuPanel(
                 hudTitle = hudTitle,
                 sixButtonMode = sixButtonMode,
+                inwardOverlay = inwardOverlay,
                 crtEnabled = crtEnabled,
                 regionLabel = regionLabel,
                 crc32Hex = crc32Hex,
                 statusMessage = statusMessage,
                 onOpenRom = {
-                    menuOpen = false
+                    onCloseMenu()
                     onOpenRom()
                 },
                 onQuickSave = onQuickSave,
                 onQuickLoad = onQuickLoad,
                 onToggleCrt = onToggleCrt,
+                onToggleInwardOverlay = onToggleInwardOverlay,
                 onReset = onReset,
                 onToggleSixButtonMode = onToggleSixButtonMode,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(start = 8.dp, end = 8.dp, top = 48.dp, bottom = 8.dp)
                     .fillMaxWidth(),
-            )
-        } else if (controlsVisible) {
-            SegaStartButton(
-                pressed = startMask != 0,
-                onPressedChange = { pressed -> onStartMaskChange(if (pressed) InputMapper.BTN_START else 0) },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = startLeft.dp, y = startTop.dp)
-                    .size(width = startW.dp, height = startH.dp),
-            )
-            FaceClusterCanvas(
-                cluster = cluster,
-                scale = clusterScale,
-                pressedMask = faceMask,
-                onMaskChange = onFaceMaskChange,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = clusterLeft.dp, y = clusterTop.dp),
             )
         }
     }
@@ -561,6 +669,7 @@ private fun SegaRightBezel(
 private fun MenuPanel(
     hudTitle: String,
     sixButtonMode: Boolean,
+    inwardOverlay: Boolean,
     crtEnabled: Boolean,
     regionLabel: String,
     crc32Hex: String,
@@ -569,6 +678,7 @@ private fun MenuPanel(
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
     onToggleCrt: () -> Unit,
+    onToggleInwardOverlay: () -> Unit,
     onReset: () -> Unit,
     onToggleSixButtonMode: () -> Unit,
     modifier: Modifier = Modifier,
@@ -580,7 +690,7 @@ private fun MenuPanel(
             .border(1.dp, Color(0xFF2C3849), RoundedCornerShape(12.dp))
             .verticalScroll(rememberScrollState())
             .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
             text = hudTitle.ifBlank { "GENESIS" }.uppercase(Locale.ROOT),
@@ -619,6 +729,12 @@ private fun MenuPanel(
             highlighted = !sixButtonMode,
             modifier = Modifier.fillMaxWidth(),
         )
+        MenuActionButton(
+            label = if (inwardOverlay) "OVERLAY: INWARD" else "OVERLAY: BEZEL",
+            onClick = onToggleInwardOverlay,
+            highlighted = !inwardOverlay,
+            modifier = Modifier.fillMaxWidth(),
+        )
         MenuActionButton(label = "RESET (SOFT)", onClick = onReset, modifier = Modifier.fillMaxWidth())
         if (statusMessage.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
@@ -642,7 +758,7 @@ private fun MenuActionButton(
 ) {
     Box(
         modifier = modifier
-            .height(30.dp)
+            .height(28.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (highlighted) Color(0xFF1B5E96) else Color(0xFF1D2633))
             .border(
