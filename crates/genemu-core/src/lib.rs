@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Sovereign GenEmu — Zero-dependency clean-room Sega Genesis (Mega Drive) core.
 
+pub mod audio;
 pub mod bus;
 pub mod clock;
 pub mod cpu_m68k;
@@ -9,7 +10,9 @@ pub mod rom;
 pub mod savestate;
 pub mod vdp;
 
-use bus::{MemoryBus, WORK_RAM_BYTES};
+use audio::z80::Z80;
+use audio::GenesisZ80Bus;
+use bus::{MemoryBus, WORK_RAM_BYTES, Z80_RAM_BYTES};
 use clock::{MasterClock, MCLK_ACTIVE_WINDOW, MCLK_HBLANK_WINDOW};
 use cpu_m68k::M68k;
 use input::{ControllerPort, PadState, PadType};
@@ -65,6 +68,7 @@ pub struct GenEmu {
     header: Option<RomHeader>,
     clock: MasterClock,
     cpu: M68k,
+    z80: Z80,
     bus: MemoryBus,
     pads: [PadState; 2],
     frame_index: u64,
@@ -86,6 +90,7 @@ impl GenEmu {
             header: None,
             clock: MasterClock::new(),
             cpu: M68k::new(),
+            z80: Z80::new(),
             bus: MemoryBus::new(),
             pads: [PadState::default(); 2],
             frame_index: 0,
@@ -125,6 +130,13 @@ impl GenEmu {
             self.bus.clear_ram();
         }
         self.bus.vdp.reset(is_pal);
+        self.bus.psg.reset();
+        self.bus.z80_bus_req = false;
+        self.bus.z80_in_reset = true;
+        self.bus.z80_reset_pending = false;
+        self.bus.z80_bank = 0;
+        self.z80.reset();
+        self.z80.irq_line = false;
         self.cpu.genesis_tas_quirk = true;
         self.cpu.reset(&mut self.bus);
     }
@@ -161,7 +173,29 @@ impl GenEmu {
             if prev_irq != 0 && self.cpu.pending_irq == 0 {
                 self.bus.vdp.ack_irq(prev_irq);
             }
+            if self.bus.z80_reset_pending {
+                self.z80.reset();
+                self.bus.z80_reset_pending = false;
+            }
             remaining = remaining.saturating_sub(spent);
+        }
+    }
+
+    fn run_z80_and_psg(&mut self, z80_budget: u32, psg_ticks: u32) {
+        if self.bus.z80_reset_pending {
+            self.z80.reset();
+            self.bus.z80_reset_pending = false;
+        }
+        if self.bus.z80_can_run() {
+            let mut rem = z80_budget;
+            let mut zbus = GenesisZ80Bus { bus: &mut self.bus };
+            while rem > 0 {
+                let spent = self.z80.step(&mut zbus);
+                rem = rem.saturating_sub(spent);
+            }
+        }
+        for _ in 0..psg_ticks {
+            self.bus.psg.tick();
         }
     }
 
@@ -189,6 +223,7 @@ impl GenEmu {
             self.bus.vdp.current_h_counter = 0x20;
             let active_ticks = self.clock.step_mclk(MCLK_ACTIVE_WINDOW);
             self.run_m68k_budget(active_ticks.m68k);
+            self.run_z80_and_psg(active_ticks.z80, active_ticks.psg);
 
             // Latch frame geometry after line 0's active window so power-on VDP init takes effect on Frame 0.
             if line == 0 {
@@ -208,9 +243,12 @@ impl GenEmu {
                 self.bus.vdp.reload_hint_counter();
             }
 
-            // 3. V-Blank trigger at line == active_height
+            // 3. V-Blank trigger at line == active_height (Z80 INT lasts 1 scanline / ~228 cycles)
             if line == height {
                 self.bus.vdp.trigger_vblank();
+                self.z80.irq_line = true;
+            } else if line == height + 1 {
+                self.z80.irq_line = false;
             }
 
             // 4. H-Blank window (860 MCLK)
@@ -218,6 +256,7 @@ impl GenEmu {
             self.bus.vdp.current_h_counter = 0xE8;
             let hblank_ticks = self.clock.step_mclk(MCLK_HBLANK_WINDOW);
             self.run_m68k_budget(hblank_ticks.m68k);
+            self.run_z80_and_psg(hblank_ticks.z80, hblank_ticks.psg);
 
             // 5. Controller 6-button idle timeout (resets step after 25 idle scanlines)
             self.bus.ports[0].tick_scanline();
@@ -225,8 +264,11 @@ impl GenEmu {
         }
 
         let samples_per_frame = (f64::from(self.sample_rate) / region.fps()).round() as usize;
-        for _ in 0..(samples_per_frame * 2) {
-            self.audio_ring.push_back(0i16);
+        let psg_sample =
+            (self.bus.psg.output() >> 1).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        for _ in 0..samples_per_frame {
+            self.audio_ring.push_back(psg_sample);
+            self.audio_ring.push_back(psg_sample);
         }
 
         self.frame_index += 1;
@@ -318,6 +360,61 @@ impl GenEmu {
             p.push(port.timeout_lines);
         }
 
+        // Z80 RAM + Bus Arbitration + Z80 CPU + PSG
+        p.extend_from_slice(self.bus.z80_ram());
+        p.push(u8::from(self.bus.z80_bus_req));
+        p.push(u8::from(self.bus.z80_in_reset));
+        p.extend_from_slice(&self.bus.z80_bank.to_le_bytes());
+
+        p.extend_from_slice(&[
+            self.z80.a,
+            self.z80.f,
+            self.z80.b,
+            self.z80.c,
+            self.z80.d,
+            self.z80.e,
+            self.z80.h,
+            self.z80.l,
+            self.z80.a_alt,
+            self.z80.f_alt,
+            self.z80.b_alt,
+            self.z80.c_alt,
+            self.z80.d_alt,
+            self.z80.e_alt,
+            self.z80.h_alt,
+            self.z80.l_alt,
+        ]);
+        p.extend_from_slice(&self.z80.ix.to_le_bytes());
+        p.extend_from_slice(&self.z80.iy.to_le_bytes());
+        p.extend_from_slice(&self.z80.sp.to_le_bytes());
+        p.extend_from_slice(&self.z80.pc.to_le_bytes());
+        p.push(self.z80.i);
+        p.push(self.z80.r);
+        p.push(u8::from(self.z80.iff1));
+        p.push(u8::from(self.z80.iff2));
+        p.push(self.z80.im);
+        p.push(u8::from(self.z80.halted));
+        p.push(u8::from(self.z80.irq_line));
+        p.push(u8::from(self.z80.ei_delay));
+        p.extend_from_slice(&self.z80.cycles.to_le_bytes());
+
+        for t in self.bus.psg.tone_reg {
+            p.extend_from_slice(&t.to_le_bytes());
+        }
+        for c in self.bus.psg.tone_counter {
+            p.extend_from_slice(&c.to_le_bytes());
+        }
+        for pol in self.bus.psg.tone_polarity {
+            p.push(u8::from(pol));
+        }
+        p.extend_from_slice(&self.bus.psg.vol);
+        p.push(self.bus.psg.noise_ctrl);
+        p.extend_from_slice(&self.bus.psg.noise_counter.to_le_bytes());
+        p.push(u8::from(self.bus.psg.noise_polarity));
+        p.extend_from_slice(&self.bus.psg.lfsr.to_le_bytes());
+        p.push(self.bus.psg.latched_chan);
+        p.push(u8::from(self.bus.psg.latched_is_vol));
+
         let state_hdr = SaveStateHeader {
             version: SAVESTATE_VERSION,
             region: hdr.region,
@@ -346,7 +443,11 @@ impl GenEmu {
             + (CRAM_WORDS * 2)
             + (VSRAM_WORDS * 2)
             + 19
-            + 14;
+            + 14
+            + Z80_RAM_BYTES
+            + 6
+            + 40
+            + 27;
         if p.len() != expected_len {
             return Err(GenEmuError::InvalidSaveState("unexpected payload size"));
         }
@@ -460,6 +561,73 @@ impl GenEmu {
             };
         }
 
+        let z80_ram_slice = &p[pos..pos + Z80_RAM_BYTES];
+        pos += Z80_RAM_BYTES;
+        let z80_bus_req = read_u8(p, &mut pos) != 0;
+        let z80_in_reset = read_u8(p, &mut pos) != 0;
+        let z80_bank = read_u32(p, &mut pos) & 0x1FF;
+
+        let z80 = Z80 {
+            a: read_u8(p, &mut pos),
+            f: read_u8(p, &mut pos),
+            b: read_u8(p, &mut pos),
+            c: read_u8(p, &mut pos),
+            d: read_u8(p, &mut pos),
+            e: read_u8(p, &mut pos),
+            h: read_u8(p, &mut pos),
+            l: read_u8(p, &mut pos),
+            a_alt: read_u8(p, &mut pos),
+            f_alt: read_u8(p, &mut pos),
+            b_alt: read_u8(p, &mut pos),
+            c_alt: read_u8(p, &mut pos),
+            d_alt: read_u8(p, &mut pos),
+            e_alt: read_u8(p, &mut pos),
+            h_alt: read_u8(p, &mut pos),
+            l_alt: read_u8(p, &mut pos),
+            ix: read_u16(p, &mut pos),
+            iy: read_u16(p, &mut pos),
+            sp: read_u16(p, &mut pos),
+            pc: read_u16(p, &mut pos),
+            i: read_u8(p, &mut pos),
+            r: read_u8(p, &mut pos),
+            iff1: read_u8(p, &mut pos) != 0,
+            iff2: read_u8(p, &mut pos) != 0,
+            im: read_u8(p, &mut pos),
+            halted: read_u8(p, &mut pos) != 0,
+            irq_line: read_u8(p, &mut pos) != 0,
+            ei_delay: read_u8(p, &mut pos) != 0,
+            cycles: read_u64(p, &mut pos),
+        };
+
+        let mut tone_reg = [0u16; 3];
+        for t in &mut tone_reg {
+            *t = read_u16(p, &mut pos);
+        }
+        let mut tone_counter = [0u16; 3];
+        for c in &mut tone_counter {
+            *c = read_u16(p, &mut pos);
+        }
+        let mut tone_polarity = [true; 3];
+        for pol in &mut tone_polarity {
+            *pol = read_u8(p, &mut pos) != 0;
+        }
+        let mut vol = [0x0Fu8; 4];
+        for v in &mut vol {
+            *v = read_u8(p, &mut pos);
+        }
+        let psg = audio::psg::Psg {
+            tone_reg,
+            tone_counter,
+            tone_polarity,
+            vol,
+            noise_ctrl: read_u8(p, &mut pos),
+            noise_counter: read_u16(p, &mut pos),
+            noise_polarity: read_u8(p, &mut pos) != 0,
+            lfsr: read_u16(p, &mut pos),
+            latched_chan: read_u8(p, &mut pos),
+            latched_is_vol: read_u8(p, &mut pos) != 0,
+        };
+
         debug_assert_eq!(pos, expected_len);
 
         // Commit atomically
@@ -495,6 +663,13 @@ impl GenEmu {
         self.bus.vdp.hint_irq_pending = hint_irq_pending;
         self.bus.vdp.hint_counter = hint_counter;
         self.bus.ports = ports;
+        self.bus.restore_z80_ram(z80_ram_slice);
+        self.bus.z80_bus_req = z80_bus_req;
+        self.bus.z80_in_reset = z80_in_reset;
+        self.bus.z80_reset_pending = false;
+        self.bus.z80_bank = z80_bank;
+        self.z80 = z80;
+        self.bus.psg = psg;
         self.pads[0].set(ports[0].buttons);
         self.pads[1].set(ports[1].buttons);
         self.active_width = self.bus.vdp.active_width();
@@ -747,5 +922,47 @@ mod tests {
         assert_eq!(bus.read_u8(0xA1_0003) & 0x0F, 0x00);
         bus.write_u16_be(0xA1_0002, 0x0040);
         assert_eq!(bus.read_u8(0xA1_0003) & 0x0F, 0x05);
+    }
+
+    #[test]
+    fn z80_bus_arbitration_bank_register_and_work_ram_masking() {
+        let mut rom = make_test_rom(b"U");
+        rom[0x00_8000 % 4096] = 0x55; // low bank
+        let mut bus = MemoryBus::new();
+        bus.load_rom(&rom);
+
+        // Initially Z80 is in reset and 68k does not own BUSREQ -> Z80 RAM reads return 0xFF
+        assert!(!bus.z80_bus_granted());
+        assert_eq!(bus.read_u8(0xA0_0000), 0xFF);
+        assert_eq!(bus.read_u8(0xA1_1100), 0x01);
+
+        // Classic Genesis boot sequence: assert BUSREQ and release RESET
+        bus.write_u16_be(0xA1_1100, 0x0100);
+        bus.write_u16_be(0xA1_1200, 0x0100);
+        assert!(bus.z80_bus_granted());
+        assert_eq!(bus.read_u8(0xA1_1100), 0x00);
+
+        // 68k can now load Z80 RAM and verify 8 KB mirroring (0xA00000 == 0xA02000)
+        bus.write_u8(0xA0_0000, 0x3E);
+        bus.write_u8(0xA0_0001, 0x42);
+        assert_eq!(bus.read_u8(0xA0_2000), 0x3E);
+        assert_eq!(bus.read_u8(0xA0_2001), 0x42);
+
+        // Shift 9-bit bank register to 0x1C0 (0xE00000 >> 15 -> 68k Work RAM!)
+        bus.write_u8(0xFF_0000, 0x99);
+        for bit in 0..9 {
+            let b = ((0x1C0u32 >> bit) & 1) as u8;
+            bus.z80_write(0x6000, b);
+        }
+        assert_eq!(bus.z80_bank, 0x1C0);
+        // Hardware invariant: Z80 reads from 68k Work RAM return 0xFF!
+        assert_eq!(bus.z80_read(0x8000), 0xFF);
+
+        // Bank 0 reads 68k ROM 0x000000..0x007FFF cleanly
+        for _ in 0..9 {
+            bus.z80_write(0x6000, 0);
+        }
+        assert_eq!(bus.z80_bank, 0);
+        assert_eq!(bus.z80_read(0x8100), b'S');
     }
 }
