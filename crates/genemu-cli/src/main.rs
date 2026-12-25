@@ -84,23 +84,19 @@ pub fn run_cli(args: &[String]) -> Result<String, (i32, String)> {
 }
 
 fn read_rom(path: &str) -> Result<Vec<u8>, (i32, String)> {
+    if path == "--demo" {
+        return Ok(genemu_core::rom::build_cleanroom_homebrew_rom());
+    }
     fs::read(path).map_err(|err| (1, format!("Failed to read {path}: {err}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genemu_core::rom::compute_genesis_checksum;
+    use genemu_core::rom::build_cleanroom_homebrew_rom;
 
     fn write_temp_rom(tag: &str) -> std::path::PathBuf {
-        let mut rom = vec![0u8; 4096];
-        rom[0x100..0x10C].copy_from_slice(b"SEGA GENESIS");
-        rom[0x120..0x130].copy_from_slice(b"CLI TEST ROM    ");
-        rom[0x150..0x160].copy_from_slice(b"CLI TEST ROM    ");
-        rom[0x1F0] = b'U';
-        let csum = compute_genesis_checksum(&rom);
-        rom[0x18E..0x190].copy_from_slice(&csum.to_be_bytes());
-
+        let rom = build_cleanroom_homebrew_rom();
         let path =
             env::temp_dir().join(format!("sovereign_genemu_cli_{tag}_{}.rom", process::id()));
         fs::write(&path, &rom).expect("write temp rom");
@@ -108,24 +104,33 @@ mod tests {
     }
 
     #[test]
-    fn cli_info_and_headless_succeed() {
+    fn cli_info_and_headless_120_golden_crc_succeed() {
         let path = write_temp_rom("info_headless");
         let path_str = path.to_string_lossy().into_owned();
 
         let info_out = run_cli(&["genemu-cli".into(), "--info".into(), path_str.clone()])
             .expect("info command succeeds");
-        assert!(info_out.contains("SEGA GENESIS"));
-        assert!(info_out.contains("CLI TEST ROM"));
+        assert!(info_out.contains("SEGA MEGA DRIVE"));
+        assert!(info_out.contains("SOVEREIGN CLEAN-ROOM VDP TEST"));
 
-        let run_out = run_cli(&[
+        let run1 = run_cli(&[
             "genemu-cli".into(),
             "--headless".into(),
-            "4".into(),
+            "120".into(),
+            path_str.clone(),
+        ])
+        .expect("headless 120 succeeds");
+        let run2 = run_cli(&[
+            "genemu-cli".into(),
+            "--headless".into(),
+            "120".into(),
             path_str,
         ])
-        .expect("headless command succeeds");
-        assert!(run_out.contains("Frames: 4"));
-        assert!(run_out.contains("FB CRC32: 0x"));
+        .expect("headless 120 rerun succeeds");
+        assert_eq!(run1, run2);
+        assert!(run1.contains("Frames: 120 (320x224)"));
+        assert!(run1.contains("FB CRC32: 0x"));
+        assert!(!run1.contains("FB CRC32: 0x00000000"));
 
         let _ = fs::remove_file(&path);
     }

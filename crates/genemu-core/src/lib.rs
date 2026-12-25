@@ -2,6 +2,7 @@
 //! Sovereign GenEmu — Zero-dependency clean-room Sega Genesis (Mega Drive) core.
 
 pub mod bus;
+pub mod clock;
 pub mod cpu_m68k;
 pub mod input;
 pub mod rom;
@@ -9,11 +10,14 @@ pub mod savestate;
 pub mod vdp;
 
 use bus::{MemoryBus, WORK_RAM_BYTES};
+use clock::{MasterClock, MCLK_ACTIVE_WINDOW, MCLK_HBLANK_WINDOW};
+use cpu_m68k::M68k;
 use input::PadState;
 use rom::{crc32_ieee, Region, RomHeader};
 use savestate::{SaveStateHeader, SAVESTATE_VERSION};
 use std::collections::VecDeque;
 use std::fmt;
+use vdp::{CRAM_WORDS, VDP_REG_COUNT, VRAM_BYTES, VSRAM_WORDS};
 
 pub const MAX_FRAME_WIDTH: usize = 320;
 pub const MAX_FRAME_HEIGHT: usize = 240;
@@ -59,9 +63,13 @@ pub struct FrameGeometry {
 pub struct GenEmu {
     sample_rate: u32,
     header: Option<RomHeader>,
+    clock: MasterClock,
+    cpu: M68k,
     bus: MemoryBus,
     pads: [PadState; 2],
     frame_index: u64,
+    active_width: usize,
+    active_height: usize,
     framebuffer: Vec<u8>,
     audio_ring: VecDeque<i16>,
 }
@@ -76,9 +84,13 @@ impl GenEmu {
         Self {
             sample_rate: rate,
             header: None,
+            clock: MasterClock::new(),
+            cpu: M68k::new(),
             bus: MemoryBus::new(),
             pads: [PadState::default(); 2],
             frame_index: 0,
+            active_width: DEFAULT_ACTIVE_WIDTH,
+            active_height: DEFAULT_ACTIVE_HEIGHT,
             framebuffer: vec![0u8; MAX_FRAME_WIDTH * MAX_FRAME_HEIGHT * 4],
             audio_ring: VecDeque::with_capacity(8192),
         }
@@ -97,12 +109,23 @@ impl GenEmu {
     }
 
     pub fn reset(&mut self, hard: bool) {
+        let is_pal = self
+            .header
+            .as_ref()
+            .map(|h| h.region == Region::Pal)
+            .unwrap_or(false);
         self.frame_index = 0;
+        self.active_width = DEFAULT_ACTIVE_WIDTH;
+        self.active_height = DEFAULT_ACTIVE_HEIGHT;
         self.audio_ring.clear();
         self.framebuffer.fill(0);
+        self.clock.reset();
         if hard {
             self.bus.clear_ram();
         }
+        self.bus.vdp.reset(is_pal);
+        self.cpu.genesis_tas_quirk = true;
+        self.cpu.reset(&mut self.bus);
     }
 
     pub fn set_input(&mut self, port: usize, buttons: u16) {
@@ -111,27 +134,79 @@ impl GenEmu {
         }
     }
 
-    /// Advances one deterministic frame.
-    /// Phase 0 / WO-001 seed implementation renders a deterministic diagnostic pattern
-    /// and emits frame-accurate silent stereo PCM samples until WO-002/003/005 land.
+    fn run_m68k_budget(&mut self, budget: u32) {
+        let mut remaining = budget;
+        while remaining > 0 {
+            if self.bus.vdp.dma_stall_m68k_cycles > 0 {
+                let consumed = remaining.min(self.bus.vdp.dma_stall_m68k_cycles);
+                self.bus.vdp.dma_stall_m68k_cycles -= consumed;
+                remaining -= consumed;
+                continue;
+            }
+            let irq = self.bus.vdp.pending_68k_irq();
+            self.cpu.pending_irq = irq;
+            let prev_irq = irq;
+            let spent = self.cpu.step(&mut self.bus);
+            if prev_irq != 0 && self.cpu.pending_irq == 0 {
+                self.bus.vdp.ack_irq(prev_irq);
+            }
+            remaining = remaining.saturating_sub(spent);
+        }
+    }
+
+    /// Advances one full deterministic frame via the integer MCLK scanline scheduler (`ADR-0002`).
     pub fn step_frame(&mut self) -> FrameGeometry {
-        let width = DEFAULT_ACTIVE_WIDTH;
-        let height = DEFAULT_ACTIVE_HEIGHT;
         let region = self
             .header
             .as_ref()
             .map(|h| h.region)
             .unwrap_or(Region::NtscU);
+        let total_lines = usize::from(region.scanlines());
+        let mut width = self.bus.vdp.active_width();
+        let mut height = self.bus.vdp.active_height();
 
-        let seed = (self.frame_index as u8).wrapping_add((self.pads[0].bits() & 0xFF) as u8);
-        for y in 0..height {
-            for x in 0..width {
-                let idx = (y * width + x) * 4;
-                self.framebuffer[idx] = (x as u8).wrapping_add(seed);
-                self.framebuffer[idx + 1] = y as u8;
-                self.framebuffer[idx + 2] = 0x20;
-                self.framebuffer[idx + 3] = 0xFF;
+        self.bus.vdp.odd_frame = !self.bus.vdp.odd_frame;
+
+        for line in 0..total_lines {
+            self.bus.vdp.current_line = line as u16;
+            if line == 0 {
+                self.bus.vdp.in_vblank = false;
             }
+
+            // 1. Active display window (2,560 MCLK)
+            self.bus.vdp.in_hblank = false;
+            self.bus.vdp.current_h_counter = 0x20;
+            let active_ticks = self.clock.step_mclk(MCLK_ACTIVE_WINDOW);
+            self.run_m68k_budget(active_ticks.m68k);
+
+            // Latch frame geometry after line 0's active window so power-on VDP init takes effect on Frame 0.
+            if line == 0 {
+                width = self.bus.vdp.active_width();
+                height = self.bus.vdp.active_height();
+                self.active_width = width;
+                self.active_height = height;
+            }
+
+            // 2. Render active scanline & tick H-Int counter
+            if line < height {
+                self.bus
+                    .vdp
+                    .render_scanline(line, &mut self.framebuffer, width);
+                self.bus.vdp.tick_hint_counter();
+            } else {
+                self.bus.vdp.reload_hint_counter();
+            }
+
+            // 3. V-Blank trigger at line == active_height
+            if line == height {
+                self.bus.vdp.trigger_vblank();
+            }
+
+            // 4. H-Blank window (860 MCLK)
+            self.bus.vdp.in_hblank = true;
+            self.bus.vdp.current_h_counter = 0xE8;
+            let hblank_ticks = self.clock.step_mclk(MCLK_HBLANK_WINDOW);
+            self.run_m68k_budget(hblank_ticks.m68k);
         }
 
         let samples_per_frame = (f64::from(self.sample_rate) / region.fps()).round() as usize;
@@ -148,7 +223,7 @@ impl GenEmu {
     }
 
     pub fn framebuffer_rgba(&self) -> &[u8] {
-        &self.framebuffer[..(DEFAULT_ACTIVE_WIDTH * DEFAULT_ACTIVE_HEIGHT * 4)]
+        &self.framebuffer[..(self.active_width * self.active_height * 4)]
     }
 
     pub fn framebuffer_crc32(&self) -> u32 {
@@ -165,32 +240,218 @@ impl GenEmu {
 
     pub fn save_state(&self) -> Result<Vec<u8>, GenEmuError> {
         let hdr = self.header.as_ref().ok_or(GenEmuError::NoRomLoaded)?;
-        let mut payload = Vec::with_capacity(8 + WORK_RAM_BYTES);
-        payload.extend_from_slice(&self.frame_index.to_le_bytes());
-        payload.extend_from_slice(self.bus.work_ram());
+        let mut p = Vec::with_capacity(WORK_RAM_BYTES + VRAM_BYTES + 1024);
+
+        // Frame & MasterClock
+        p.extend_from_slice(&self.frame_index.to_le_bytes());
+        p.extend_from_slice(&self.clock.mclk_total.to_le_bytes());
+        p.extend_from_slice(&self.clock.m68k_rem.to_le_bytes());
+        p.extend_from_slice(&self.clock.z80_rem.to_le_bytes());
+        p.extend_from_slice(&self.clock.fm_rem.to_le_bytes());
+        p.extend_from_slice(&self.clock.psg_rem.to_le_bytes());
+
+        // M68k state
+        for r in self.cpu.d {
+            p.extend_from_slice(&r.to_le_bytes());
+        }
+        for r in self.cpu.a {
+            p.extend_from_slice(&r.to_le_bytes());
+        }
+        p.extend_from_slice(&self.cpu.usp.to_le_bytes());
+        p.extend_from_slice(&self.cpu.ssp.to_le_bytes());
+        p.extend_from_slice(&self.cpu.pc.to_le_bytes());
+        p.extend_from_slice(&self.cpu.sr.to_le_bytes());
+        p.push(self.cpu.pending_irq);
+        p.push(u8::from(self.cpu.stopped));
+        p.extend_from_slice(&self.cpu.cycles.to_le_bytes());
+
+        // Work RAM
+        p.extend_from_slice(self.bus.work_ram());
+
+        // VDP state
+        p.extend_from_slice(&self.bus.vdp.regs);
+        p.extend_from_slice(&self.bus.vdp.vram);
+        for c in self.bus.vdp.cram {
+            p.extend_from_slice(&c.to_le_bytes());
+        }
+        for v in self.bus.vdp.vsram {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        p.push(u8::from(self.bus.vdp.control_pending));
+        p.push(self.bus.vdp.code);
+        p.extend_from_slice(&self.bus.vdp.addr.to_le_bytes());
+        p.push(u8::from(self.bus.vdp.dma_fill_pending));
+        p.extend_from_slice(&self.bus.vdp.dma_stall_m68k_cycles.to_le_bytes());
+        p.push(u8::from(self.bus.vdp.pal_mode));
+        p.push(u8::from(self.bus.vdp.in_vblank));
+        p.push(u8::from(self.bus.vdp.in_hblank));
+        p.push(u8::from(self.bus.vdp.odd_frame));
+        p.push(u8::from(self.bus.vdp.status_vint));
+        p.push(u8::from(self.bus.vdp.status_soverflow));
+        p.push(u8::from(self.bus.vdp.status_scollision));
+        p.push(u8::from(self.bus.vdp.vint_irq_pending));
+        p.push(u8::from(self.bus.vdp.hint_irq_pending));
+        p.push(self.bus.vdp.hint_counter);
 
         let state_hdr = SaveStateHeader {
             version: SAVESTATE_VERSION,
             region: hdr.region,
             rom_crc32: hdr.crc32,
-            payload_len: payload.len() as u32,
-            payload_crc32: crc32_ieee(&payload),
+            payload_len: p.len() as u32,
+            payload_crc32: crc32_ieee(&p),
         };
-        Ok(state_hdr.encode(&payload))
+        Ok(state_hdr.encode(&p))
     }
 
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), GenEmuError> {
         let hdr = self.header.as_ref().ok_or(GenEmuError::NoRomLoaded)?;
-        let (_state_hdr, payload) = SaveStateHeader::decode(data, hdr.crc32)?;
-        if payload.len() != 8 + WORK_RAM_BYTES {
+        let (_state_hdr, p) = SaveStateHeader::decode(data, hdr.crc32)?;
+        let expected_len = 8
+            + 8
+            + 16
+            + (8 * 4)
+            + (8 * 4)
+            + 12
+            + 2
+            + 2
+            + 8
+            + WORK_RAM_BYTES
+            + VDP_REG_COUNT
+            + VRAM_BYTES
+            + (CRAM_WORDS * 2)
+            + (VSRAM_WORDS * 2)
+            + 19;
+        if p.len() != expected_len {
             return Err(GenEmuError::InvalidSaveState("unexpected payload size"));
         }
-        let frame_index = u64::from_le_bytes([
-            payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], payload[6],
-            payload[7],
-        ]);
+
+        let mut pos = 0usize;
+        let read_u8 = |buf: &[u8], off: &mut usize| -> u8 {
+            let v = buf[*off];
+            *off += 1;
+            v
+        };
+        let read_u16 = |buf: &[u8], off: &mut usize| -> u16 {
+            let v = u16::from_le_bytes([buf[*off], buf[*off + 1]]);
+            *off += 2;
+            v
+        };
+        let read_u32 = |buf: &[u8], off: &mut usize| -> u32 {
+            let v = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]);
+            *off += 4;
+            v
+        };
+        let read_u64 = |buf: &[u8], off: &mut usize| -> u64 {
+            let v = u64::from_le_bytes([
+                buf[*off],
+                buf[*off + 1],
+                buf[*off + 2],
+                buf[*off + 3],
+                buf[*off + 4],
+                buf[*off + 5],
+                buf[*off + 6],
+                buf[*off + 7],
+            ]);
+            *off += 8;
+            v
+        };
+
+        // Decode into locals first so state mutation is atomic after full validation.
+        let frame_index = read_u64(p, &mut pos);
+        let clock = MasterClock {
+            mclk_total: read_u64(p, &mut pos),
+            m68k_rem: read_u32(p, &mut pos),
+            z80_rem: read_u32(p, &mut pos),
+            fm_rem: read_u32(p, &mut pos),
+            psg_rem: read_u32(p, &mut pos),
+        };
+        let mut d = [0u32; 8];
+        for r in &mut d {
+            *r = read_u32(p, &mut pos);
+        }
+        let mut a = [0u32; 8];
+        for r in &mut a {
+            *r = read_u32(p, &mut pos);
+        }
+        let usp = read_u32(p, &mut pos);
+        let ssp = read_u32(p, &mut pos);
+        let pc = read_u32(p, &mut pos);
+        let sr = read_u16(p, &mut pos);
+        let pending_irq = read_u8(p, &mut pos);
+        let stopped = read_u8(p, &mut pos) != 0;
+        let cycles = read_u64(p, &mut pos);
+
+        let work_ram_slice = &p[pos..pos + WORK_RAM_BYTES];
+        pos += WORK_RAM_BYTES;
+
+        let mut vdp_regs = [0u8; VDP_REG_COUNT];
+        vdp_regs.copy_from_slice(&p[pos..pos + VDP_REG_COUNT]);
+        pos += VDP_REG_COUNT;
+
+        let vram_slice = &p[pos..pos + VRAM_BYTES];
+        pos += VRAM_BYTES;
+
+        let mut cram = [0u16; CRAM_WORDS];
+        for c in &mut cram {
+            *c = read_u16(p, &mut pos);
+        }
+        let mut vsram = [0u16; VSRAM_WORDS];
+        for v in &mut vsram {
+            *v = read_u16(p, &mut pos);
+        }
+
+        let control_pending = read_u8(p, &mut pos) != 0;
+        let code = read_u8(p, &mut pos);
+        let addr = read_u16(p, &mut pos);
+        let dma_fill_pending = read_u8(p, &mut pos) != 0;
+        let dma_stall = read_u32(p, &mut pos);
+        let pal_mode = read_u8(p, &mut pos) != 0;
+        let in_vblank = read_u8(p, &mut pos) != 0;
+        let in_hblank = read_u8(p, &mut pos) != 0;
+        let odd_frame = read_u8(p, &mut pos) != 0;
+        let status_vint = read_u8(p, &mut pos) != 0;
+        let status_soverflow = read_u8(p, &mut pos) != 0;
+        let status_scollision = read_u8(p, &mut pos) != 0;
+        let vint_irq_pending = read_u8(p, &mut pos) != 0;
+        let hint_irq_pending = read_u8(p, &mut pos) != 0;
+        let hint_counter = read_u8(p, &mut pos);
+
+        debug_assert_eq!(pos, expected_len);
+
+        // Commit atomically
         self.frame_index = frame_index;
-        self.bus.restore_work_ram(&payload[8..]);
+        self.clock = clock;
+        self.cpu.d = d;
+        self.cpu.a = a;
+        self.cpu.usp = usp;
+        self.cpu.ssp = ssp;
+        self.cpu.pc = pc;
+        self.cpu.sr = sr;
+        self.cpu.pending_irq = pending_irq;
+        self.cpu.stopped = stopped;
+        self.cpu.cycles = cycles;
+        self.bus.restore_work_ram(work_ram_slice);
+        self.bus.vdp.regs = vdp_regs;
+        self.bus.vdp.vram.copy_from_slice(vram_slice);
+        self.bus.vdp.cram = cram;
+        self.bus.vdp.vsram = vsram;
+        self.bus.vdp.control_pending = control_pending;
+        self.bus.vdp.code = code;
+        self.bus.vdp.addr = addr;
+        self.bus.vdp.dma_fill_pending = dma_fill_pending;
+        self.bus.vdp.dma_stall_m68k_cycles = dma_stall;
+        self.bus.vdp.pal_mode = pal_mode;
+        self.bus.vdp.in_vblank = in_vblank;
+        self.bus.vdp.in_hblank = in_hblank;
+        self.bus.vdp.odd_frame = odd_frame;
+        self.bus.vdp.status_vint = status_vint;
+        self.bus.vdp.status_soverflow = status_soverflow;
+        self.bus.vdp.status_scollision = status_scollision;
+        self.bus.vdp.vint_irq_pending = vint_irq_pending;
+        self.bus.vdp.hint_irq_pending = hint_irq_pending;
+        self.bus.vdp.hint_counter = hint_counter;
+        self.active_width = self.bus.vdp.active_width();
+        self.active_height = self.bus.vdp.active_height();
         Ok(())
     }
 }
@@ -201,10 +462,14 @@ mod tests {
     use crate::input::buttons;
 
     fn make_test_rom(region_tag: &[u8]) -> Vec<u8> {
-        let mut rom = vec![0u8; 4096];
+        let mut rom = rom::build_cleanroom_homebrew_rom();
         rom[0x100..0x10C].copy_from_slice(b"SEGA GENESIS");
+        rom[0x10C..0x110].copy_from_slice(b"    ");
+        rom[0x120..0x150].fill(b' ');
+        rom[0x150..0x180].fill(b' ');
         rom[0x120..0x130].copy_from_slice(b"SOVEREIGN TEST  ");
         rom[0x150..0x160].copy_from_slice(b"SOVEREIGN TEST  ");
+        rom[0x1F0..0x200].fill(b' ');
         rom[0x1F0..0x1F0 + region_tag.len()].copy_from_slice(region_tag);
         let csum = rom::compute_genesis_checksum(&rom);
         rom[0x18E..0x190].copy_from_slice(&csum.to_be_bytes());
@@ -254,6 +519,42 @@ mod tests {
         let mut pcm = vec![0i16; 4096];
         let drained = a.drain_audio_i16(&mut pcm);
         assert_eq!(drained, 735 * 2);
+    }
+
+    #[test]
+    fn homebrew_rom_boots_animates_120_frames_with_nonblank_golden_crc() {
+        let rom = rom::build_cleanroom_homebrew_rom();
+        let mut emu1 = GenEmu::new(44_100);
+        let mut emu2 = GenEmu::new(44_100);
+        emu1.load_rom(&rom).unwrap();
+        emu2.load_rom(&rom).unwrap();
+
+        let mut crc_frame1 = 0u32;
+        for f in 0..120 {
+            let g1 = emu1.step_frame();
+            let g2 = emu2.step_frame();
+            assert_eq!(g1, g2);
+            assert_eq!(g1.width, 320);
+            assert_eq!(g1.height, 224);
+            if f == 0 {
+                crc_frame1 = emu1.framebuffer_crc32();
+            }
+        }
+
+        let crc_frame120 = emu1.framebuffer_crc32();
+        assert_eq!(crc_frame120, emu2.framebuffer_crc32());
+        // Verify V-Int fired across frames and animated the scene (frame 1 != frame 120)
+        assert_ne!(crc_frame1, crc_frame120);
+        assert!(emu1.bus.read_u16_be(0xFF_0000) >= 119);
+        // Verify framebuffer is non-blank (contains multiple distinct RGB colors)
+        let fb = emu1.framebuffer_rgba();
+        let unique_r: std::collections::BTreeSet<u8> =
+            fb.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        assert!(
+            unique_r.len() >= 4,
+            "expected multi-color rendered frame, got {} distinct R channels",
+            unique_r.len()
+        );
     }
 
     #[test]
