@@ -73,6 +73,10 @@ class EmulatorEngine(
         native.setInput(0, touchMask or gamepadMask)
     }
 
+    fun setSixButtonPad(sixButton: Boolean) {
+        native.setPadType(0, sixButton)
+    }
+
     fun resetSoft() = native.reset(false)
 
     fun quickSave(): Boolean {

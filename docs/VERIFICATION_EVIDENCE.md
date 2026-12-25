@@ -1,6 +1,6 @@
-# Sovereign GenEmu — Verification Evidence Ledger (`G1..G7`, `WO-001..WO-012`)
+# Sovereign GenEmu — Verification Evidence Ledger (`G1..G7`, `WO-001..WO-013`)
 
-This document records command-verified evidence and explicit scope boundaries across all 7 verification gates defined in `manifests/verification_matrix.json` and all 12 sequential Work Orders (`WO-001..WO-012`).
+This document records command-verified evidence and explicit scope boundaries across all 7 verification gates defined in `manifests/verification_matrix.json` and all 13 sequential Work Orders (`WO-001..WO-013`).
 
 ---
 
@@ -20,7 +20,8 @@ This document records command-verified evidence and explicit scope boundaries ac
 | `WO-009` | `14066b3` | `86d8d9c` | Battery SRAM, SSF2 mapper, atomic `SGEN` v1 save states & `SGMV` replay |
 | `WO-010` | `e671a21` | `3c22342` | Android Kotlin/Compose + 16 KB ELF JNI (`arm64-v8a` + `x86_64`) + Moto G AVD gate |
 | `WO-011` | `9d12434` | `dcaf2a2` | WebAssembly `wasm-bindgen` + Vite/TS zero-copy Canvas + AudioWorklet + IndexedDB |
-| `WO-012` | *(this PR)* | *(this PR)* | Master assets wired, 12,500-case fuzz corpus, Phase 5 hostile audit & remediations |
+| `WO-012` | `5b9df4f` | `a76d6fd` | Master assets wired, 12,500-case fuzz corpus, Phase 5 hostile audit & remediations |
+| `WO-013` | *(this branch)* | *(pending merge)* | `sensorLandscape` lock, sticky immersive fullscreen & authentic Sega 6/3-button bezel overlay |
 
 ---
 
@@ -64,7 +65,7 @@ This document records command-verified evidence and explicit scope boundaries ac
 - **Native JNI Libraries (`frontends/android-jni`, NDK r27 `27.2.12479018`, `-Wl,-z,max-page-size=16384`)**:
   - `arm64-v8a/libgenemu_android_jni.so` and `x86_64/libgenemu_android_jni.so` — all 4 `LOAD` segments aligned `0x4000` (16 KB), FFI panics guarded with `catch_unwind`.
 - **Gradle & APK Packaging**:
-  - `.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon`: `BUILD SUCCESSFUL`, **4/4 JUnit unit tests passed** (`GenEmuAndroidUnitTest`), `:app:lintVitalRelease` passed.
+  - `.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon`: `BUILD SUCCESSFUL`, **13/13 JUnit unit tests passed** (`GenEmuAndroidUnitTest` 4 + `SegaLayoutTest` 9, after `WO-013`), `:app:lintVitalRelease` passed.
   - `scripts/verify_android_16kb.sh` passed on `jniLibs`, extracted `app-debug.apk`, and extracted `app-release-unsigned.apk`, including both `libgenemu_android_jni.so` and `libandroidx.graphics.path.so` across `arm64-v8a` and `x86_64`.
   - `zipalign -c -P 16 4` exited `0` on both debug and release APKs (`useLegacyPackaging = false`).
 - **Offline Security (`AndroidManifest.xml`, `AtomicStorage.kt`, `MainActivity.kt`)**:
@@ -92,3 +93,31 @@ An independent read-only hostile audit identified 2 `CRITICAL`, 7 `HIGH`, and 9 
 4. **`[HIGH]` Android security hardening**: Replaced delete-before-rename with `Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)` in `AtomicStorage.kt`; capped SAF ROM reads at 10 MB in `MainActivity.kt`; sanitized `|` in JNI/WASM ROM titles and enforced strict hex regex for `.srm`/`.sgen` filenames; changed `NativeEmulator` JNI externals to `private` and wrapped Rust FFI boundaries in `catch_unwind`.
 5. **`[HIGH]` Multi-target CI & Audit Script**: Expanded `.github/workflows/ci.yml` to cover Rust core + golden CRC + WASM + Vite web bundle + Android 16 KB ELF + Gradle unit/debug APK; hardened `scripts/run_hostile_audit.py` to scan `tests/`, all Cargo dependency tables, asset reference coverage, exact core constants, and Android 16 KB packaging config.
 6. **`[MEDIUM]` Frontend polish & doc accuracy**: Added PAL/NTSC pacing to Android and Web, `accumMs` clamping and `blur` key-clear in Web, `SOURCE_JOYSTICK`/`SOURCE_GAMEPAD` filtering + HUD status + in-game Open ROM button in Android, `CPDR` coverage in `z80_zexdoc.rs`, unified `1.0.0` versions, and exact `SST_M68K_DIR` + gate scope transparency.
+
+---
+
+## `WO-013` — Landscape Lock, Immersive Fullscreen & Sega 6/3-Button Overlay Evidence
+
+**Status: Build/packaging/tests/logic PASS; physical device verification completed on BLU B160V (`7040016025040287`) — physical Moto G (2025) `ZT4222BMWN` was not attached, so that device-specific exit check remains PENDING.**
+
+### Implementation landed
+- `AndroidManifest.xml`: `android:screenOrientation="sensorLandscape"` on `.MainActivity`; `android:allowBackup="false"`; zero `INTERNET` / `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` declarations (compiled APK permission dump lists only the AndroidX-generated `com.sovereign.genemu.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
+- `MainActivity.kt`: `WindowCompat.setDecorFitsSystemWindows(window, false)`, `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (API 28+), `WindowInsetsControllerCompat` hiding `Type.systemBars()` with `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` reapplied in `onCreate`/`onResume`/`onWindowFocusChanged(true)`, split `regionLabel`/`crc32Hex`/`statusMessage` state, persistent `six_button_mode` SharedPreferences, and `engine.setSixButtonPad(...)` applied after ROM load and on toggle.
+- `SegaTouchOverlay.kt` (new): pure `SegaLayout` geometry + Compose 3-column `Left Bezel | Centered 4:3 Viewport | Right Bezel` overlay. Left bezel: compact 2-line ellipsized uppercase title + fps HUD, `MODE` pill (`48×24 dp`), Sega floating-disc D-pad drawn on Canvas (no `"D-PAD"` text) with 18% radial deadzone and 25°-half / 50°-wide diagonal sectors, adaptive `156 dp` disc diameter, `displayCutout` horizontal padding. Right bezel: top-right `MENU`/`CLOSE` button (`44×32 dp`), curved recessed `START` pill, 6-button parallel arc (`A/B/C` 54 dp, `X/Y/Z` 44 dp directly 55 dp above, 20° upward sweep), 3-button mode (60 dp `A/B/C`, `X/Y/Z` hidden), one shared multi-touch `pointerInput` hit region (slop 5 dp, chords/slide-over), press-scale/cyan glow + haptic tick, in-bezel Menu panel (Open ROM SAF, Save/Load State, CRT toggle, PAD 6↔3 toggle, Reset, region/CRC footer, status).
+
+### Gates
+- **Gradle** (`ANDROID_HOME`/`ANDROID_SDK_ROOT` = `%LOCALAPPDATA%\Android\Sdk`): `gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon` -> exit `0`, `BUILD SUCCESSFUL`; `testDebugUnitTest` XML: `GenEmuAndroidUnitTest` 4 tests / 0 failures / 0 errors / 0 skipped + `SegaLayoutTest` 9 tests / 0 failures / 0 errors / 0 skipped (**13/13 passed**); `:app:lintVitalRelease` passed. APKs: `app-debug.apk` (9,801,774 bytes) and `app-release-unsigned.apk` (7,443,209 bytes).
+- **16 KB ELF alignment**: `scripts/verify_android_16kb.sh` (Git Bash, `READELF` = NDK r27 `llvm-readelf.exe`) -> `PASS: All .so libraries are 16 KB ELF page-aligned.`, exit `0` (`arm64-v8a/libgenemu_android_jni.so`, `x86_64/libgenemu_android_jni.so`).
+- **APK 16 KB zip alignment**: `zipalign -c -P 16 4` (build-tools 35.0.0) -> exit `0` on both `app-debug.apk` and `app-release-unsigned.apk`.
+- **Manifest check**: `aapt2 dump xmltree app-debug.apk --file AndroidManifest.xml` -> `android:screenOrientation=6` (`sensorLandscape`), `android:allowBackup=false`.
+- **Rust core gates**: `cargo fmt --all -- --check` -> exit `0`; `cargo clippy --workspace --all-targets -- -D warnings` -> exit `0`; `cargo test --workspace` -> exit `0` (**90 passed, 0 failed** across cli/core/unit/integration suites).
+- **Hostile audit**: updated `scripts/run_hostile_audit.py` to require `WO-001..WO-013`, `SegaTouchOverlay.kt` (`SegaLayout` + `SegaTouchOverlay`), and `sensorLandscape`; `python scripts/run_hostile_audit.py` -> `HOSTILE AUDIT PASS: ... sensorLandscape lock ... WO-001..013 verified.`, exit `0`.
+
+### Physical device verification (attached unit: BLU B160V, NOT Moto G)
+- `adb devices`: only `7040016025040287` (`BLU B160V`, Android 14 / SDK 34, `720x1612 @ 280 dpi`; landscape `1612x720`, `ROTATION_90`). Physical Moto G (2025) `ZT4222BMWN` was not connected; AVD emulator binary/system images were absent from this host, so Moto G hardware/AVD rollout could not be re-run.
+- `adb install -r app-debug.apk` -> `Success`; `am start -n com.sovereign.genemu/.MainActivity --ez demo true` launches; `adb logcat -d -s AndroidRuntime:E` was empty/zero fatal crashes across launches, menu toggles and held inputs.
+- `GenEmuPerf` telemetry: steady **59.3–60.6 fps** after frame ramp (`fps=60.6 frames=180`, `60.0 fps=240`, `59.9 fps=300`), `size=320x224`, and bit-identical golden CRC `crc32=0x87DBFE2D` at frame 120.
+- Immersive/fullscreen: `dumpsys window windows` for `com.sovereign.genemu/.MainActivity` reports `mAttrs={(0,0)(fillxfill) ... layoutInDisplayCutoutMode=shortEdges ...}` and `mBounds=Rect(0, 0 - 1612, 720)`, fullscreen `ROTATION_90`; `mAppBounds=Rect(70, 0 - 1612, 678)` reflects the 70 px (40 dp) physical left cutout; screenshots are full-bleed 1612x720 with no system bars.
+- Pixel occupancy audit on screenshots (Python/Pillow/NumPy): 1612x720; 4:3 viewport columns `x=[326..1285]` (width 960, height 720, aspect `1.3333` exact). Left bezel `x=[0..325]`: content bbox `x=[80..315], y=[18..563]` → 10 px clearance to viewport (cutout-padded start at 80). Right bezel `x=[1286..1611]`: 6-button content bbox `x=[1310..1597], y=[18..570]` → 24 px clearance; 3-button bbox `x=[1298..1599], y=[18..534]` → 12 px clearance; open Menu bbox `x=[1300..1597], y=[18..675]` → 14 px clearance. Zero HUD/control pixels overlap the 4:3 viewport.
+- Interaction evidence (screenshots in session temp ledger): Menu opens (`CLOSE` highlighted), `PAD: 6-BUTTON` toggle switches to `PAD: 3-BUTTON` (hides `X/Y/Z`, enlarges `A/B/C` to 60 dp along the same 20° arc), toggling again restores 6-button and persists; held-input captures confirm cyan press glow for `C`, `START`, `MODE`, and D-pad diagonal (`RIGHT+DOWN` both arms + SE diagonal ridge lit) with clean release back to neutral. Multi-finger chords (`A+B`, `B+C`) and slide-over (`A→X`, `A→C`, quarter-circle D-pad rolls) are covered by `SegaLayoutTest` (9/9 passing).
+- **Cutout note (BLU B160V)**: its 40 dp notch leaves 146.3 dp inner left-bezel width after `displayCutout` padding, so the disc adaptively renders at ~138.3 dp to preserve cutout clearance and zero viewport overlap; on un-cutout-padded bezels `SegaLayout.dpadDiameterDp` returns the specified 156 dp. Physical Moto G (2025) punch-hole rendering and 148–160 dp measurement remain to be confirmed on `ZT4222BMWN`.
