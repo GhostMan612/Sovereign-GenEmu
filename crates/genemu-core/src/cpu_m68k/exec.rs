@@ -2,6 +2,7 @@
 
 use super::decode::OpKind;
 use super::ea::EaLocation;
+use super::exceptions::{VEC_ILLEGAL, VEC_LINE_A, VEC_LINE_F, VEC_TRAPV};
 use super::flags::{
     add_with_flags, addx_with_flags, eval_cond, set_nz_clear_vc, sub_with_flags, subx_with_flags,
     FLAG_C, FLAG_N, FLAG_V, FLAG_X, FLAG_Z,
@@ -9,14 +10,24 @@ use super::flags::{
 use super::{M68k, M68kBus, Size};
 
 impl M68k {
-    pub(crate) fn exec_op(&mut self, op: u16, kind: OpKind, bus: &mut impl M68kBus) -> u32 {
-        match kind {
+    /// Executes one decoded instruction and returns `(cycles, trapped)`.
+    pub(crate) fn exec_op(
+        &mut self,
+        op: u16,
+        kind: OpKind,
+        opcode_pc: u32,
+        bus: &mut impl M68kBus,
+    ) -> (u32, bool) {
+        let cycles = match kind {
             OpKind::OriToCcr => {
                 let imm = (self.fetch_u16(bus) & 0x001F) as u8;
                 self.set_ccr((self.sr as u8) | imm);
                 20
             }
             OpKind::OriToSr => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
                 let imm = self.fetch_u16(bus);
                 self.set_sr(self.sr | imm);
                 20
@@ -27,6 +38,9 @@ impl M68k {
                 20
             }
             OpKind::AndiToSr => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
                 let imm = self.fetch_u16(bus);
                 self.set_sr(self.sr & imm);
                 20
@@ -37,6 +51,9 @@ impl M68k {
                 20
             }
             OpKind::EoriToSr => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
                 let imm = self.fetch_u16(bus);
                 self.set_sr(self.sr ^ imm);
                 20
@@ -56,6 +73,7 @@ impl M68k {
             OpKind::Clr => self.exec_clr(op, bus),
             OpKind::Neg => self.exec_neg(op, bus),
             OpKind::Not => self.exec_not(op, bus),
+            OpKind::Nbcd => self.exec_nbcd(op, bus),
             OpKind::MoveFromSr => {
                 let mode = ((op >> 3) & 7) as u8;
                 let reg = (op & 7) as u8;
@@ -77,6 +95,9 @@ impl M68k {
                 12 + Self::ea_cycles(mode, reg, Size::Word)
             }
             OpKind::MoveToSr => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
                 let mode = ((op >> 3) & 7) as u8;
                 let reg = (op & 7) as u8;
                 let loc = self.resolve_ea(bus, mode, reg, Size::Word);
@@ -121,6 +142,15 @@ impl M68k {
                 set_nz_clear_vc(&mut self.sr, val, size);
                 4 + Self::ea_cycles(mode, reg, size)
             }
+            OpKind::Tas => self.exec_tas(op, bus),
+            OpKind::Illegal => {
+                self.pc = opcode_pc;
+                return (self.raise_exception(VEC_ILLEGAL, opcode_pc, bus), true);
+            }
+            OpKind::Trap => {
+                let vec = 32 + ((op & 0xF) as u8);
+                return (self.raise_exception(vec, self.pc, bus), true);
+            }
             OpKind::Link => {
                 let r = (op & 7) as usize;
                 let disp = self.fetch_u16(bus) as i16 as i32 as u32;
@@ -138,6 +168,9 @@ impl M68k {
                 12
             }
             OpKind::MoveUsp => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
                 let r = (op & 7) as usize;
                 if (op & 0x0008) == 0 {
                     self.usp = self.a[r];
@@ -146,10 +179,41 @@ impl M68k {
                 }
                 4
             }
+            OpKind::Reset => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
+                132
+            }
             OpKind::Nop => 4,
+            OpKind::Stop => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
+                let imm = self.fetch_u16(bus);
+                self.set_sr(imm);
+                self.stopped = true;
+                4
+            }
+            OpKind::Rte => {
+                if let Some(c) = self.check_supervisor(opcode_pc, bus) {
+                    return (c, true);
+                }
+                let new_sr = self.pop_u16(bus);
+                let new_pc = self.pop_u32(bus);
+                self.pc = new_pc;
+                self.set_sr(new_sr);
+                20
+            }
             OpKind::Rts => {
                 self.pc = self.pop_u32(bus);
                 16
+            }
+            OpKind::Trapv => {
+                if (self.sr & FLAG_V) != 0 {
+                    return (self.raise_exception(VEC_TRAPV, self.pc, bus), true);
+                }
+                4
             }
             OpKind::Rtr => {
                 let ccr = self.pop_u16(bus) as u8;
@@ -172,6 +236,7 @@ impl M68k {
                 self.pc = self.resolve_control_addr(bus, mode, reg);
                 8 + Self::ea_cycles(mode, reg, Size::Word)
             }
+            OpKind::Chk => return self.exec_chk(op, bus),
             OpKind::Lea => {
                 let dst = ((op >> 9) & 7) as usize;
                 let mode = ((op >> 3) & 7) as u8;
@@ -248,7 +313,13 @@ impl M68k {
                 4
             }
             OpKind::Or => self.exec_logic(op, bus, LogicOp::Or),
+            OpKind::Sbcd => self.exec_abcd_sbcd(op, bus, false),
+            OpKind::Divu => return self.exec_divu(op, bus),
+            OpKind::Divs => return self.exec_divs(op, bus),
             OpKind::And => self.exec_logic(op, bus, LogicOp::And),
+            OpKind::Abcd => self.exec_abcd_sbcd(op, bus, true),
+            OpKind::Mulu => self.exec_mulu(op, bus),
+            OpKind::Muls => self.exec_muls(op, bus),
             OpKind::Eor => self.exec_eor(op, bus),
             OpKind::Sub => self.exec_add_sub(op, bus, false),
             OpKind::Add => self.exec_add_sub(op, bus, true),
@@ -256,6 +327,14 @@ impl M68k {
             OpKind::Adda => self.exec_adda_suba(op, bus, true),
             OpKind::Subx => self.exec_addx_subx(op, bus, false),
             OpKind::Addx => self.exec_addx_subx(op, bus, true),
+            OpKind::LineA => {
+                self.pc = opcode_pc;
+                return (self.raise_exception(VEC_LINE_A, opcode_pc, bus), true);
+            }
+            OpKind::LineF => {
+                self.pc = opcode_pc;
+                return (self.raise_exception(VEC_LINE_F, opcode_pc, bus), true);
+            }
             OpKind::Cmp => self.exec_cmp(op, bus),
             OpKind::Cmpa => self.exec_cmpa(op, bus),
             OpKind::Cmpm => self.exec_cmpm(op, bus),
@@ -272,8 +351,12 @@ impl M68k {
             }
             OpKind::ShiftReg => self.exec_shift_reg(op),
             OpKind::ShiftMem => self.exec_shift_mem(op, bus),
-            OpKind::Unimplemented => 4,
-        }
+            OpKind::Unimplemented => {
+                self.pc = opcode_pc;
+                return (self.raise_exception(VEC_ILLEGAL, opcode_pc, bus), true);
+            }
+        };
+        (cycles, false)
     }
 
     fn exec_imm_alu(&mut self, op: u16, bus: &mut impl M68kBus, kind: ImmAlu) -> u32 {

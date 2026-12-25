@@ -30,6 +30,7 @@ pub enum OpKind {
     Clr,
     Neg,
     Not,
+    Nbcd,
     MoveFromSr,
     MoveToCcr,
     MoveToSr,
@@ -38,14 +39,22 @@ pub enum OpKind {
     Ext,
     Movem,
     Tst,
+    Tas,
+    Illegal,
+    Trap,
     Link,
     Unlk,
     MoveUsp,
+    Reset,
     Nop,
+    Stop,
+    Rte,
     Rts,
+    Trapv,
     Rtr,
     Jsr,
     Jmp,
+    Chk,
     Lea,
 
     // Group 0x5
@@ -62,11 +71,17 @@ pub enum OpKind {
 
     // Group 0x8
     Or,
+    Sbcd,
+    Divu,
+    Divs,
 
     // Group 0x9
     Sub,
     Suba,
     Subx,
+
+    // Group 0xA
+    LineA,
 
     // Group 0xB
     Cmp,
@@ -76,6 +91,9 @@ pub enum OpKind {
 
     // Group 0xC
     And,
+    Abcd,
+    Mulu,
+    Muls,
     Exg,
 
     // Group 0xD
@@ -87,7 +105,9 @@ pub enum OpKind {
     ShiftReg,
     ShiftMem,
 
-    // Reserved / unimplemented (completed in WO-003)
+    // Group 0xF
+    LineF,
+
     Unimplemented,
 }
 
@@ -194,12 +214,16 @@ fn classify_opcode(op: u16) -> OpKind {
         0x8 => {
             let opmode = (op >> 6) & 7;
             match opmode {
+                3 if is_data_ea(mode, reg) => OpKind::Divu,
+                7 if is_data_ea(mode, reg) => OpKind::Divs,
+                4 if mode == 0 || mode == 1 => OpKind::Sbcd,
                 0..=2 if is_data_ea(mode, reg) => OpKind::Or,
                 4..=6 if is_mem_alterable_ea(mode, reg) => OpKind::Or,
                 _ => OpKind::Unimplemented,
             }
         }
         0x9 => classify_add_sub(op, mode, reg, false),
+        0xA => OpKind::LineA,
         0xB => {
             let opmode = (op >> 6) & 7;
             match opmode {
@@ -213,7 +237,13 @@ fn classify_opcode(op: u16) -> OpKind {
         }
         0xC => {
             let opmode = (op >> 6) & 7;
-            if (opmode == 5 && (mode == 0 || mode == 1)) || (opmode == 6 && mode == 1) {
+            if opmode == 3 && is_data_ea(mode, reg) {
+                OpKind::Mulu
+            } else if opmode == 7 && is_data_ea(mode, reg) {
+                OpKind::Muls
+            } else if opmode == 4 && (mode == 0 || mode == 1) {
+                OpKind::Abcd
+            } else if (opmode == 5 && (mode == 0 || mode == 1)) || (opmode == 6 && mode == 1) {
                 OpKind::Exg
             } else if (opmode <= 2 && is_data_ea(mode, reg))
                 || ((4..=6).contains(&opmode) && is_mem_alterable_ea(mode, reg))
@@ -236,6 +266,7 @@ fn classify_opcode(op: u16) -> OpKind {
                 OpKind::ShiftReg
             }
         }
+        0xF => OpKind::LineF,
         _ => OpKind::Unimplemented,
     }
 }
@@ -301,8 +332,14 @@ fn classify_group0(op: u16, mode: u8, reg: u8) -> OpKind {
 
 fn classify_group4(op: u16, mode: u8, reg: u8) -> OpKind {
     match op {
+        0x4AFC => return OpKind::Illegal,
+        0x4E40..=0x4E4F => return OpKind::Trap,
+        0x4E70 => return OpKind::Reset,
         0x4E71 => return OpKind::Nop,
+        0x4E72 => return OpKind::Stop,
+        0x4E73 => return OpKind::Rte,
         0x4E75 => return OpKind::Rts,
+        0x4E76 => return OpKind::Trapv,
         0x4E77 => return OpKind::Rtr,
         0x4E50..=0x4E57 => return OpKind::Link,
         0x4E58..=0x4E5F => return OpKind::Unlk,
@@ -310,6 +347,16 @@ fn classify_group4(op: u16, mode: u8, reg: u8) -> OpKind {
         0x4840..=0x4847 => return OpKind::Swap,
         0x4880..=0x4887 | 0x48C0..=0x48C7 => return OpKind::Ext,
         _ => {}
+    }
+
+    if (op & 0xFFC0) == 0x4800 && is_data_alterable_ea(mode, reg) {
+        return OpKind::Nbcd;
+    }
+    if (op & 0xFFC0) == 0x4AC0 && is_data_alterable_ea(mode, reg) {
+        return OpKind::Tas;
+    }
+    if (op & 0xF1C0) == 0x4180 && is_data_ea(mode, reg) {
+        return OpKind::Chk;
     }
 
     if (op & 0xFFC0) == 0x4E80 && is_control_ea(mode, reg) {
