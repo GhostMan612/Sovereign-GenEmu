@@ -10,10 +10,11 @@ pub mod rom;
 pub mod savestate;
 pub mod vdp;
 
+use audio::resampler::AudioResampler;
 use audio::z80::Z80;
 use audio::GenesisZ80Bus;
 use bus::{MemoryBus, WORK_RAM_BYTES, Z80_RAM_BYTES};
-use clock::{MasterClock, MCLK_ACTIVE_WINDOW, MCLK_HBLANK_WINDOW};
+use clock::{MasterClock, MCLK_ACTIVE_WINDOW, MCLK_HBLANK_WINDOW, NTSC_MCLK_HZ};
 use cpu_m68k::M68k;
 use input::{ControllerPort, PadState, PadType};
 use rom::{crc32_ieee, Region, RomHeader};
@@ -75,6 +76,7 @@ pub struct GenEmu {
     active_width: usize,
     active_height: usize,
     framebuffer: Vec<u8>,
+    resampler: AudioResampler,
     audio_ring: VecDeque<i16>,
 }
 
@@ -97,8 +99,13 @@ impl GenEmu {
             active_width: DEFAULT_ACTIVE_WIDTH,
             active_height: DEFAULT_ACTIVE_HEIGHT,
             framebuffer: vec![0u8; MAX_FRAME_WIDTH * MAX_FRAME_HEIGHT * 4],
+            resampler: AudioResampler::new(rate, NTSC_MCLK_HZ),
             audio_ring: VecDeque::with_capacity(8192),
         }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     pub fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<RomHeader, GenEmuError> {
@@ -115,15 +122,17 @@ impl GenEmu {
     }
 
     pub fn reset(&mut self, hard: bool) {
-        let is_pal = self
+        let region = self
             .header
             .as_ref()
-            .map(|h| h.region == Region::Pal)
-            .unwrap_or(false);
+            .map(|h| h.region)
+            .unwrap_or(Region::NtscU);
+        let is_pal = region == Region::Pal;
         self.frame_index = 0;
         self.active_width = DEFAULT_ACTIVE_WIDTH;
         self.active_height = DEFAULT_ACTIVE_HEIGHT;
         self.audio_ring.clear();
+        self.resampler.reset(MasterClock::mclk_hz(region));
         self.framebuffer.fill(0);
         self.clock.reset();
         if hard {
@@ -131,6 +140,7 @@ impl GenEmu {
         }
         self.bus.vdp.reset(is_pal);
         self.bus.psg.reset();
+        self.bus.ym2612.reset();
         self.bus.z80_bus_req = false;
         self.bus.z80_in_reset = true;
         self.bus.z80_reset_pending = false;
@@ -181,7 +191,7 @@ impl GenEmu {
         }
     }
 
-    fn run_z80_and_psg(&mut self, z80_budget: u32, psg_ticks: u32) {
+    fn run_audio_subsystems(&mut self, z80_budget: u32, psg_ticks: u32, fm_ticks: u32) {
         if self.bus.z80_reset_pending {
             self.z80.reset();
             self.bus.z80_reset_pending = false;
@@ -196,6 +206,12 @@ impl GenEmu {
         }
         for _ in 0..psg_ticks {
             self.bus.psg.tick();
+        }
+        let psg_out = self.bus.psg.output();
+        for _ in 0..fm_ticks {
+            let (fm_l, fm_r) = self.bus.ym2612.tick_sample();
+            self.resampler
+                .push_native_sample(fm_l, fm_r, psg_out, &mut self.audio_ring);
         }
     }
 
@@ -223,7 +239,7 @@ impl GenEmu {
             self.bus.vdp.current_h_counter = 0x20;
             let active_ticks = self.clock.step_mclk(MCLK_ACTIVE_WINDOW);
             self.run_m68k_budget(active_ticks.m68k);
-            self.run_z80_and_psg(active_ticks.z80, active_ticks.psg);
+            self.run_audio_subsystems(active_ticks.z80, active_ticks.psg, active_ticks.fm);
 
             // Latch frame geometry after line 0's active window so power-on VDP init takes effect on Frame 0.
             if line == 0 {
@@ -256,19 +272,11 @@ impl GenEmu {
             self.bus.vdp.current_h_counter = 0xE8;
             let hblank_ticks = self.clock.step_mclk(MCLK_HBLANK_WINDOW);
             self.run_m68k_budget(hblank_ticks.m68k);
-            self.run_z80_and_psg(hblank_ticks.z80, hblank_ticks.psg);
+            self.run_audio_subsystems(hblank_ticks.z80, hblank_ticks.psg, hblank_ticks.fm);
 
             // 5. Controller 6-button idle timeout (resets step after 25 idle scanlines)
             self.bus.ports[0].tick_scanline();
             self.bus.ports[1].tick_scanline();
-        }
-
-        let samples_per_frame = (f64::from(self.sample_rate) / region.fps()).round() as usize;
-        let psg_sample =
-            (self.bus.psg.output() >> 1).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        for _ in 0..samples_per_frame {
-            self.audio_ring.push_back(psg_sample);
-            self.audio_ring.push_back(psg_sample);
         }
 
         self.frame_index += 1;
@@ -843,7 +851,11 @@ mod tests {
         assert_eq!(hdr.region.scanlines(), 313);
         emu.step_frame();
         let mut pcm = vec![0i16; 4096];
-        assert_eq!(emu.drain_audio_i16(&mut pcm), 882 * 2);
+        let drained = emu.drain_audio_i16(&mut pcm);
+        assert!(
+            (880 * 2..=892 * 2).contains(&drained),
+            "unexpected PAL PCM count: {drained}"
+        );
     }
 
     #[test]
@@ -964,5 +976,22 @@ mod tests {
         }
         assert_eq!(bus.z80_bank, 0);
         assert_eq!(bus.z80_read(0x8100), b'S');
+    }
+
+    #[test]
+    fn z80_reset_also_resets_ym2612_state() {
+        let mut bus = MemoryBus::new();
+        bus.write_u16_be(0xA1_1100, 0x0100);
+        bus.write_u16_be(0xA1_1200, 0x0100);
+        bus.write_u8(0xA0_4000, 0x2B);
+        bus.write_u8(0xA0_4001, 0x80);
+        bus.write_u8(0xA0_4000, 0x2A);
+        bus.write_u8(0xA0_4001, 0xFF);
+        assert!(bus.ym2612.dac_enabled);
+        assert_eq!(bus.ym2612.dac_sample, 0xFF);
+
+        bus.write_u16_be(0xA1_1200, 0x0000);
+        assert!(!bus.ym2612.dac_enabled);
+        assert_eq!(bus.ym2612.dac_sample, 0x80);
     }
 }

@@ -1,6 +1,8 @@
-//! Sega Genesis Audio Subsystem: Zilog Z80 Co-Processor & SN76489 PSG (`WO-007`).
+//! Sega Genesis Audio Subsystem: Zilog Z80, SN76489 PSG, YM2612 FM, and Stereo Resampler.
 
 pub mod psg;
+pub mod resampler;
+pub mod ym2612;
 pub mod z80;
 
 use crate::bus::MemoryBus;

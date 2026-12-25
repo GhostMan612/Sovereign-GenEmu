@@ -1,6 +1,7 @@
 //! Motorola 68000 24-bit memory bus (ROM, Work RAM, Z80 bus/bank, PSG, I/O ports, YM7101 VDP).
 
 use crate::audio::psg::Psg;
+use crate::audio::ym2612::Ym2612;
 use crate::input::ControllerPort;
 use crate::rom::Region;
 use crate::vdp::dma::DmaTrigger;
@@ -21,6 +22,7 @@ pub struct MemoryBus {
     pub io_serial: [u8; 9],
     pub vdp: Vdp,
     pub psg: Psg,
+    pub ym2612: Ym2612,
     pub z80_bus_req: bool,
     pub z80_in_reset: bool,
     pub z80_reset_pending: bool,
@@ -46,6 +48,7 @@ impl MemoryBus {
             io_serial: [0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00],
             vdp: Vdp::new(),
             psg: Psg::new(),
+            ym2612: Ym2612::new(),
             z80_bus_req: false,
             z80_in_reset: true,
             z80_reset_pending: false,
@@ -71,6 +74,7 @@ impl MemoryBus {
         self.exp_ctrl = 0x00;
         self.io_serial = [0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00];
         self.psg.reset();
+        self.ym2612.reset();
         self.z80_bus_req = false;
         self.z80_in_reset = true;
         self.z80_reset_pending = true;
@@ -140,7 +144,7 @@ impl MemoryBus {
     pub fn z80_read(&mut self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x3FFF => self.z80_ram[usize::from(addr & 0x1FFF)],
-            0x4000..=0x5FFF => 0x00, // YM2612 status wired in WO-008
+            0x4000..=0x5FFF => self.ym2612.read_status(),
             0x8000..=0xFFFF => {
                 let addr68k = (self.z80_bank << 15) | u32::from(addr & 0x7FFF);
                 // Hardware invariant: Z80 reads from 68k Work RAM (`0xE00000..=0xFFFFFF`) return 0xFF.
@@ -158,7 +162,7 @@ impl MemoryBus {
     pub fn z80_write(&mut self, addr: u16, val: u8) {
         match addr {
             0x0000..=0x3FFF => self.z80_ram[usize::from(addr & 0x1FFF)] = val,
-            0x4000..=0x5FFF => {} // YM2612 ports wired in WO-008
+            0x4000..=0x5FFF => self.ym2612.write_port((addr & 3) as u8, val),
             0x6000..=0x60FF => {
                 // 9-bit serial shift register into 68k address bits 23..15
                 self.z80_bank = ((self.z80_bank >> 1) | (u32::from(val & 1) << 8)) & 0x1FF;
@@ -226,7 +230,7 @@ impl MemoryBus {
             }
             0xA0_4000..=0xA0_5FFF => {
                 if self.z80_bus_granted() {
-                    0x00
+                    self.ym2612.read_status()
                 } else {
                     0xFF
                 }
@@ -258,17 +262,23 @@ impl MemoryBus {
                     self.z80_ram[(addr24 & 0x1FFF) as usize] = value;
                 }
             }
+            0xA0_4000..=0xA0_5FFF => {
+                if self.z80_bus_granted() {
+                    self.ym2612.write_port((addr24 & 3) as u8, value);
+                }
+            }
             0xA1_0000..=0xA1_001F => self.write_io_byte(addr24, value),
             // Even byte `0xA11100` controls Z80 BUSREQ (bit 8 of 16-bit word write).
             0xA1_1100 => {
                 self.z80_bus_req = (value & 1) != 0;
             }
-            // Even byte `0xA11200` controls Z80 RESET (0 = hold in reset, 1 = release).
+            // Even byte `0xA11200` controls Z80 RESET (0 = hold Z80+YM2612 in reset, 1 = release).
             0xA1_1200 => {
                 let hold_reset = (value & 1) == 0;
                 self.z80_in_reset = hold_reset;
                 if hold_reset {
                     self.z80_reset_pending = true;
+                    self.ym2612.reset();
                 }
             }
             0xE0_0000..=0xFF_FFFF => self.work_ram[(addr24 & 0xFFFF) as usize] = value,
