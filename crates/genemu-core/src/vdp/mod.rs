@@ -2,6 +2,7 @@
 
 pub mod dma;
 pub mod registers;
+pub mod render;
 
 use dma::DmaTrigger;
 use registers::{
@@ -481,5 +482,90 @@ mod tests {
         assert_eq!(vdp.pending_68k_irq(), 4); // H-Int still pending
         vdp.ack_irq(4);
         assert_eq!(vdp.pending_68k_irq(), 0);
+    }
+
+    #[test]
+    fn render_disabled_display_fills_backdrop() {
+        let mut vdp = Vdp::new();
+        vdp.regs[0x0C] = 0x81; // H40 (320px)
+        vdp.regs[0x07] = 0x02; // Backdrop = CRAM[2]
+        vdp.cram[2] = 0x0E00; // Pure blue (B=7)
+        let mut fb = vec![0u8; 320 * 224 * 4];
+        vdp.render_scanline(0, &mut fb, 320);
+        assert_eq!(&fb[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&fb[319 * 4..320 * 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn render_planes_window_priority_sprite_x0_mask_and_shadow_highlight() {
+        let mut vdp = Vdp::new();
+        vdp.regs[0x01] = 0x44; // Display ON
+        vdp.regs[0x02] = 0x30; // Plane A = 0xC000
+        vdp.regs[0x03] = 0x28; // Window = 0xA000
+        vdp.regs[0x04] = 0x07; // Plane B = 0xE000
+        vdp.regs[0x05] = 0x7C; // SAT = 0xF800
+        vdp.regs[0x0C] = 0x81; // H40 (320px)
+        vdp.regs[0x10] = 0x00; // 32x32 tiles
+        vdp.regs[0x11] = 0x01; // Window left 16px (x < 16)
+
+        // Palette 0 colors: 1=Red, 2=Green, 3=Blue, 4=White
+        vdp.cram[1] = 0x000E;
+        vdp.cram[2] = 0x00E0;
+        vdp.cram[3] = 0x0E00;
+        vdp.cram[4] = 0x0EEE;
+
+        // Tile 1 = solid color 1, Tile 2 = solid color 2, Tile 3 = solid color 3, Tile 4 = solid color 4
+        for t in 1..=4usize {
+            let b = ((t as u8) << 4) | (t as u8);
+            for i in 0..32 {
+                vdp.vram[t * 32 + i] = b;
+            }
+        }
+
+        // Window tile (0,0) = tile 3 (Blue)
+        vdp.vram[0xA000..0xA002].copy_from_slice(&0x0003u16.to_be_bytes());
+        // Plane A tile (2,0) [x=16..24] = tile 2 low pri (Green), tile (3,0) [x=24..32] = tile 2 high pri
+        vdp.vram[0xC004..0xC006].copy_from_slice(&0x0002u16.to_be_bytes());
+        vdp.vram[0xC006..0xC008].copy_from_slice(&0x8002u16.to_be_bytes());
+        // Plane B tile (2,0) = tile 1 high pri (Red) -> beats A_lo at x=16..24!
+        vdp.vram[0xE004..0xE006].copy_from_slice(&0x8001u16.to_be_bytes());
+
+        // Sprites:
+        // Spr 0 at x=40 (raw 168), y=0 (raw 128), tile 4 (White), link=1
+        // Spr 1 at x=0 (raw 0 -> X=0 mask!), y=0 (raw 128), link=2
+        // Spr 2 at x=60 (raw 188), y=0 (raw 128), tile 4 (MUST BE MASKED!), link=0
+        let write_sat =
+            |vram: &mut [u8], idx: usize, y: u16, sz: u8, link: u8, attr: u16, x: u16| {
+                let off = 0xF800 + idx * 8;
+                vram[off..off + 2].copy_from_slice(&y.to_be_bytes());
+                vram[off + 2] = sz;
+                vram[off + 3] = link;
+                vram[off + 4..off + 6].copy_from_slice(&attr.to_be_bytes());
+                vram[off + 6..off + 8].copy_from_slice(&x.to_be_bytes());
+            };
+        write_sat(&mut vdp.vram, 0, 128, 0, 1, 0x0004, 128 + 40);
+        write_sat(&mut vdp.vram, 1, 128, 0, 2, 0x0004, 0);
+        write_sat(&mut vdp.vram, 2, 128, 0, 0, 0x0004, 128 + 60);
+
+        let mut fb = vec![0u8; 320 * 224 * 4];
+        vdp.render_scanline(0, &mut fb, 320);
+
+        // x=0: Window overrides Plane A -> Blue
+        assert_eq!(&fb[0..4], &[0, 0, 255, 255]);
+        // x=16: Plane B hi (Red) beats Plane A lo (Green)
+        assert_eq!(&fb[16 * 4..17 * 4], &[255, 0, 0, 255]);
+        // x=24: Plane A hi (Green)
+        assert_eq!(&fb[24 * 4..25 * 4], &[0, 255, 0, 255]);
+        // x=40: Sprite 0 visible (White)
+        assert_eq!(&fb[40 * 4..41 * 4], &[255, 255, 255, 255]);
+        // x=60: Sprite 2 masked by Sprite 1 (X==0) -> Backdrop (Black)
+        assert_eq!(&fb[60 * 4..61 * 4], &[0, 0, 0, 255]);
+
+        // Enable Shadow/Highlight: x=0 (Window low-pri Blue) becomes Shadow [0,0,130,255],
+        // while x=24 (Plane A high-pri Green) stays Normal [0,255,0,255].
+        vdp.regs[0x0C] |= 0x08;
+        vdp.render_scanline(0, &mut fb, 320);
+        assert_eq!(&fb[0..4], &[0, 0, 130, 255]);
+        assert_eq!(&fb[24 * 4..25 * 4], &[0, 255, 0, 255]);
     }
 }

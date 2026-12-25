@@ -172,3 +172,228 @@ pub fn crc32_ieee(bytes: &[u8]) -> u32 {
     }
     !crc
 }
+
+/// Builds a clean-room 4 KB Sega Genesis homebrew showcase ROM with real M68000 code
+/// that configures all YM7101 VDP registers, DMA-loads CRAM/VRAM palettes and tiles,
+/// draws Plane B, Plane A, Window, and Sprites, and animates scroll + sprites via V-Int.
+pub fn build_cleanroom_homebrew_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 4096];
+
+    // M68k vector table: SSP = 0x00FFFE00, Reset PC = 0x00000200, Level 6 V-Int = 0x00000300
+    rom[0x000..0x004].copy_from_slice(&0x00FF_FE00u32.to_be_bytes());
+    rom[0x004..0x008].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    rom[0x078..0x07C].copy_from_slice(&0x0000_0300u32.to_be_bytes());
+
+    // Genesis Cartridge Header (0x100..0x200)
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    rom[0x120..0x150].copy_from_slice(b"SOVEREIGN CLEAN-ROOM VDP TEST                   ");
+    rom[0x150..0x180].copy_from_slice(b"SOVEREIGN CLEAN-ROOM VDP TEST                   ");
+    rom[0x180..0x18E].copy_from_slice(b"GM 00000001-00");
+    rom[0x1A0..0x1A4].copy_from_slice(&0x0000_0000u32.to_be_bytes());
+    rom[0x1A4..0x1A8].copy_from_slice(&0x0000_0FFFu32.to_be_bytes());
+    rom[0x1F0..0x1F3].copy_from_slice(b"JUE");
+
+    // --- CRAM palette table at ROM 0x0400 (16 words = 32 bytes) ---
+    let palette: [u16; 16] = [
+        0x0000, // 0: Transparent
+        0x0620, // 1: Deep Navy Backdrop
+        0x0CE0, // 2: Cyan
+        0x00CE, // 3: Gold
+        0x026E, // 4: Coral
+        0x0EEE, // 5: White
+        0x04C4, // 6: Emerald
+        0x0E6A, // 7: Magenta
+        0x0222, 0x0444, 0x0666, 0x0888, 0x0AAA, 0x0CCC, 0x008E, 0x0E80,
+    ];
+    for (i, &c) in palette.iter().enumerate() {
+        let off = 0x0400 + i * 2;
+        rom[off..off + 2].copy_from_slice(&c.to_be_bytes());
+    }
+
+    // --- 4x 8x8 4bpp Tile Patterns at ROM 0x0440 (128 bytes = 64 words) ---
+    // Tile 1 (Plane B checkerboard colors 2/6)
+    for y in 0..8usize {
+        for x_pair in 0..4usize {
+            let p0 = if ((x_pair * 2) ^ y) & 2 == 0 {
+                2u8
+            } else {
+                6u8
+            };
+            let p1 = if ((x_pair * 2 + 1) ^ y) & 2 == 0 {
+                2u8
+            } else {
+                6u8
+            };
+            rom[0x0440 + y * 4 + x_pair] = (p0 << 4) | p1;
+        }
+    }
+    // Tile 2 (Plane A diagonal stripe color 3 on transparent)
+    for y in 0..8usize {
+        for x_pair in 0..4usize {
+            let p0 = if (x_pair * 2 + y) % 4 == 0 { 3u8 } else { 0u8 };
+            let p1 = if (x_pair * 2 + 1 + y) % 4 == 0 {
+                3u8
+            } else {
+                0u8
+            };
+            rom[0x0460 + y * 4 + x_pair] = (p0 << 4) | p1;
+        }
+    }
+    // Tile 3 (Window header bar color 5 border + color 7 fill)
+    for y in 0..8usize {
+        let byte = if y == 0 || y == 7 { 0x55 } else { 0x77 };
+        for x_pair in 0..4usize {
+            rom[0x0480 + y * 4 + x_pair] = byte;
+        }
+    }
+    // Tile 4 (Sprite diamond color 4 + center 5)
+    for y in 0..8usize {
+        for x_pair in 0..4usize {
+            let px = |x: usize| -> u8 {
+                let d = x.abs_diff(3) + y.abs_diff(3);
+                if d <= 1 {
+                    5
+                } else if d <= 3 {
+                    4
+                } else {
+                    0
+                }
+            };
+            rom[0x04A0 + y * 4 + x_pair] = (px(x_pair * 2) << 4) | px(x_pair * 2 + 1);
+        }
+    }
+
+    // --- Helper to emit M68000 machine words at an offset ---
+    let mut emit = |off: &mut usize, words: &[u16]| {
+        for &w in words {
+            rom[*off..*off + 2].copy_from_slice(&w.to_be_bytes());
+            *off += 2;
+        }
+    };
+
+    // --- Main Program at 0x0200 ---
+    let mut pc = 0x0200usize;
+    // LEA ($00C00004).L, A0 (VDP Control) ; LEA ($00C00000).L, A1 (VDP Data)
+    emit(&mut pc, &[0x41F9, 0x00C0, 0x0004]);
+    emit(&mut pc, &[0x43F9, 0x00C0, 0x0000]);
+
+    // Configure VDP registers: Display ON, V-Int ON, DMA ON, H40, Planes A=$C000 Win=$A000 B=$E000 SAT=$F800 HScroll=$FC00
+    let vdp_init: &[u16] = &[
+        0x8004, 0x8174, 0x8230, 0x8328, 0x8407, 0x857C, 0x8701, 0x8B00, 0x8C81, 0x8D3F, 0x8F02,
+        0x9001, 0x9100, 0x9202,
+    ];
+    for &regw in vdp_init {
+        emit(&mut pc, &[0x30BC, regw]); // MOVE.W #regw, (A0)
+    }
+
+    // 1) 68k -> CRAM DMA: 16 words from ROM 0x0400 (word addr 0x0200) -> CRAM 0x0000 (cmd 0xC000_0080)
+    emit(
+        &mut pc,
+        &[
+            0x30BC, 0x9310, // len lo = 16
+            0x30BC, 0x9400, // len hi = 0
+            0x30BC, 0x9500, // src lo = 0x00
+            0x30BC, 0x9602, // src mid = 0x02 (0x0400 >> 1)
+            0x30BC, 0x9700, // src hi = 0x00 (68k DMA)
+            0x20BC, 0xC000, 0x0080, // MOVE.L #$C0000080, (A0) -> trigger CRAM DMA
+        ],
+    );
+
+    // 2) 68k -> VRAM DMA: 64 words from ROM 0x0440 (word addr 0x0220) -> VRAM 0x0020 (tiles 1..4)
+    emit(
+        &mut pc,
+        &[
+            0x30BC, 0x9340, // len = 64 words
+            0x30BC, 0x9400, 0x30BC, 0x9520, // src lo = 0x20
+            0x30BC, 0x9602, // src mid = 0x02
+            0x30BC, 0x9700, 0x20BC, 0x4020, 0x0080, // VRAM write + DMA at 0x0020
+        ],
+    );
+
+    // 3) Fill Plane B ($E000, 2048 words) with Tile 1 (0x0001)
+    emit(
+        &mut pc,
+        &[
+            0x20BC, 0x6000, 0x0003, // VRAM write at $E000
+            0x303C, 0x07FF, // MOVE.W #2047, D0
+            0x32BC, 0x0001, // loop: MOVE.W #$0001, (A1)
+            0x51C8, 0xFFFA, // DBRA D0, -6
+        ],
+    );
+
+    // 4) Fill Plane A ($C000, 2048 words) with Tile 2 (0x0002)
+    emit(
+        &mut pc,
+        &[
+            0x20BC, 0x4000, 0x0003, // VRAM write at $C000
+            0x303C, 0x07FF, // MOVE.W #2047, D0
+            0x32BC, 0x0002, // MOVE.W #$0002, (A1)
+            0x51C8, 0xFFFA, // DBRA D0, -6
+        ],
+    );
+
+    // 5) Fill Window ($A000, 128 words = top 2 rows) with high-pri Tile 3 (0x8003)
+    emit(
+        &mut pc,
+        &[
+            0x20BC, 0x6000, 0x0002, // VRAM write at $A000
+            0x303C, 0x007F, // MOVE.W #127, D0
+            0x32BC, 0x8003, // MOVE.W #$8003, (A1)
+            0x51C8, 0xFFFA, // DBRA D0, -6
+        ],
+    );
+
+    // 6) Write 2 Sprites into SAT ($F800)
+    emit(
+        &mut pc,
+        &[
+            0x20BC, 0x7800, 0x0003, // VRAM write at $F800
+            0x32BC, 0x00C0, // Spr 0 Y = 192 (screen y = 64)
+            0x32BC, 0x0001, // 1x1 tile, link = 1
+            0x32BC, 0x8004, // hi-pri tile 4
+            0x32BC, 0x00A0, // X = 160 (screen x = 32)
+            0x32BC, 0x0100, // Spr 1 Y = 256 (screen y = 128)
+            0x32BC, 0x0000, // 1x1 tile, link = 0
+            0x32BC, 0x8004, // hi-pri tile 4
+            0x32BC, 0x0100, // X = 256 (screen x = 128)
+        ],
+    );
+
+    // Clear Work RAM frame counter at $FF0000 and enter V-Int wait loop
+    emit(
+        &mut pc,
+        &[
+            0x4279, 0x00FF, 0x0000, // CLR.W ($00FF0000).L
+            0x4E72, 0x2000, // loop: STOP #$2000 (enable IRQs and wait for V-Int)
+            0x60FA, // BRA.S -6 (back to STOP)
+        ],
+    );
+    assert!(pc <= 0x0300, "Main init exceeded 0x0300");
+
+    // --- V-Int Handler at 0x0300 ---
+    let mut vpc = 0x0300usize;
+    emit(
+        &mut vpc,
+        &[
+            0x5279, 0x00FF, 0x0000, // ADDQ.W #1, ($00FF0000).L
+            0x3039, 0x00FF, 0x0000, // MOVE.W ($00FF0000).L, D0
+            0x3200, // MOVE.W D0, D1
+            0x4441, // NEG.W D1
+            // Write H-Scroll table at VRAM $FC00: Plane A = D0, Plane B = -D0
+            0x23FC, 0x7C00, 0x0003, 0x00C0, 0x0004, // MOVE.L #$7C000003, ($00C00004).L
+            0x33C0, 0x00C0, 0x0000, // MOVE.W D0, ($00C00000).L
+            0x33C1, 0x00C0, 0x0000, // MOVE.W D1, ($00C00000).L
+            // Animate Sprite 0 X at VRAM $F806: X = 128 + (D0 & 0xFF)
+            0x0240, 0x00FF, // ANDI.W #$00FF, D0
+            0x0640, 0x0080, // ADDI.W #$0080, D0
+            0x23FC, 0x7806, 0x0003, 0x00C0, 0x0004, // MOVE.L #$78060003, ($00C00004).L
+            0x33C0, 0x00C0, 0x0000, // MOVE.W D0, ($00C00000).L
+            0x4E73, // RTE
+        ],
+    );
+    assert!(vpc <= 0x0400, "V-Int handler exceeded 0x0400");
+
+    let csum = compute_genesis_checksum(&rom);
+    rom[0x18E..0x190].copy_from_slice(&csum.to_be_bytes());
+    rom
+}
