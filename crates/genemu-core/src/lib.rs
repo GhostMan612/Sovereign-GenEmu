@@ -6,6 +6,7 @@ pub mod cpu_m68k;
 pub mod input;
 pub mod rom;
 pub mod savestate;
+pub mod vdp;
 
 use bus::{MemoryBus, WORK_RAM_BYTES};
 use input::PadState;
