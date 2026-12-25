@@ -1,0 +1,24 @@
+name: Sovereign GenEmu CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  rust-core-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Format Check
+        run: cargo fmt --all -- --check
+      - name: Clippy Gate
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Core & CLI Unit Tests
+        run: cargo test --workspace
+      - name: WASM Core Compile Check
+        run: cargo check -p genemu-core --target wasm32-unknown-unknown

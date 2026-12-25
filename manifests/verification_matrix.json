@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "project": "Sovereign GenEmu",
+  "gates": [
+    {
+      "id": "G1_RUST_CORE",
+      "commands": [
+        "cargo fmt --all -- --check",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "cargo test --workspace"
+      ],
+      "required_from": "WO-001"
+    },
+    {
+      "id": "G2_M68K_SST",
+      "suite": "SingleStepTests/m68000",
+      "required_pass_rate": 1.0,
+      "required_from": "WO-003"
+    },
+    {
+      "id": "G3_Z80_ZEXDOC",
+      "suite": "zexdoc",
+      "required_pass_rate": 1.0,
+      "required_from": "WO-007"
+    },
+    {
+      "id": "G4_VDP_GOLDEN_CRC",
+      "runner": "genemu-cli --headless 120",
+      "required_from": "WO-005"
+    },
+    {
+      "id": "G5_SAVESTATE_DETERMINISM",
+      "assertion": "step(60)->save->step(60).crc32 == load->step(60).crc32",
+      "required_from": "WO-009"
+    },
+    {
+      "id": "G6_ANDROID_16KB_AND_DEVICE",
+      "elf_alignment_bytes": 16384,
+      "target_device": "Motorola Moto G (2025)",
+      "target_fps": 60.0,
+      "required_from": "WO-010"
+    },
+    {
+      "id": "G7_WEB_WASM_AUDIOWORKLET",
+      "target": "wasm32-unknown-unknown",
+      "target_fps": 60.0,
+      "required_from": "WO-011"
+    }
+  ]
+}

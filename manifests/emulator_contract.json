@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "project": "Sovereign GenEmu",
+  "crate_name": "genemu-core",
+  "hardware": {
+    "ntsc_master_clock_hz": 53693175,
+    "pal_master_clock_hz": 53203424,
+    "m68k_divider": 7,
+    "z80_divider": 15,
+    "ntsc_scanlines": 262,
+    "pal_scanlines": 313,
+    "max_frame_width": 320,
+    "max_frame_height": 240,
+    "default_active_width": 320,
+    "default_active_height": 224,
+    "pixel_format": "RGBA8888",
+    "default_audio_sample_rate_hz": 44100,
+    "audio_channels": 2,
+    "audio_sample_format": "i16_interleaved"
+  },
+  "buttons_bitmask": {
+    "UP": "0x0001",
+    "DOWN": "0x0002",
+    "LEFT": "0x0004",
+    "RIGHT": "0x0008",
+    "A": "0x0010",
+    "B": "0x0020",
+    "C": "0x0040",
+    "START": "0x0080",
+    "X": "0x0100",
+    "Y": "0x0200",
+    "Z": "0x0400",
+    "MODE": "0x0800"
+  },
+  "savestate": {
+    "magic": "SGEN",
+    "version": 1,
+    "header_bytes": 24,
+    "checksum": "CRC32_IEEE"
+  },
+  "targets": [
+    {
+      "id": "desktop",
+      "abi": "rust-native",
+      "frontend": "SDL2 + CLI"
+    },
+    {
+      "id": "android",
+      "abi": "jni-cdylib",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "elf_page_alignment_bytes": 16384,
+      "frontend": "Kotlin + Jetpack Compose"
+    },
+    {
+      "id": "web",
+      "abi": "wasm32-unknown-unknown",
+      "frontend": "TypeScript + Canvas + AudioWorklet"
+    }
+  ]
+}

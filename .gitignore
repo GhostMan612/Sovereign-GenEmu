@@ -1,0 +1,38 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Android / Gradle
+frontends/android/.gradle/
+frontends/android/build/
+frontends/android/app/build/
+frontends/android/local.properties
+*.apk
+*.aab
+
+# Web / WASM
+frontends/web/node_modules/
+frontends/web/dist/
+frontends/web/pkg/
+
+# ROMs & Save Files (NEVER commit commercial ROMs)
+*.bin
+*.gen
+*.md
+*.smd
+*.sg
+*.srm
+*.sav
+*.sgen
+!README.md
+!AGENTS.md
+!docs/**/*.md
+!work_orders/*.md
+!work_orders/**/*.md
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

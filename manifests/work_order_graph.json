@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "project": "Sovereign GenEmu",
+  "order": [
+    {
+      "id": "WO-001",
+      "title": "Phase 1 Seed Slice: Core Scaffold, ROM Parser, Bus Skeleton, CLI & CI Gate",
+      "file": "work_orders/WO-001.md"
+    },
+    {
+      "id": "WO-002",
+      "title": "Motorola 68000 Core Part 1: Register File, 14 EA Modes & Core Instruction Groups",
+      "file": "work_orders/WO-002.md"
+    },
+    {
+      "id": "WO-003",
+      "title": "Motorola 68000 Core Part 2: BCD, MUL/DIV, Exceptions, IRQs & SingleStepTests Gate",
+      "file": "work_orders/WO-003.md"
+    },
+    {
+      "id": "WO-004",
+      "title": "YM7101 VDP Core Part 1: 24 Registers, VRAM/CRAM/VSRAM, Latch & 3 DMA Modes",
+      "file": "work_orders/WO-004.md"
+    },
+    {
+      "id": "WO-005",
+      "title": "YM7101 VDP Core Part 2: Scanline Renderer, Planes, Sprites, Shadow/Highlight & Golden CRC",
+      "file": "work_orders/WO-005.md"
+    },
+    {
+      "id": "WO-006",
+      "title": "Input State Machine (3/6-Button TH) & Desktop SDL2 Interactive Frontend",
+      "file": "work_orders/WO-006.md"
+    },
+    {
+      "id": "WO-007",
+      "title": "Zilog Z80 Co-Processor, Bus Arbitration & SN76489 PSG Audio",
+      "file": "work_orders/WO-007.md"
+    },
+    {
+      "id": "WO-008",
+      "title": "YM2612 (OPN2) 6-Channel FM Synth, Ch6 DAC, Ch3 Special & Stereo Resampler",
+      "file": "work_orders/WO-008.md"
+    },
+    {
+      "id": "WO-009",
+      "title": "Cartridge SRAM, SSF2 Mapper, Full SGEN Save States & SGMV Replay Determinism",
+      "file": "work_orders/WO-009.md"
+    },
+    {
+      "id": "WO-010",
+      "title": "Android Native Frontend (Kotlin + Jetpack Compose + 16 KB ELF JNI + Moto G Gate)",
+      "file": "work_orders/WO-010.md"
+    },
+    {
+      "id": "WO-011",
+      "title": "WebAssembly Frontend (wasm-bindgen + Canvas + AudioWorklet + IndexedDB)",
+      "file": "work_orders/WO-011.md"
+    },
+    {
+      "id": "WO-012",
+      "title": "Phase 4 UX Restraint Pass & Phase 5 Hostile Read-Only Audit Remediation",
+      "file": "work_orders/WO-012.md"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[package]
+name = "genemu-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency clean-room Sega Genesis (Mega Drive) emulator core"
+
+[dependencies]
