@@ -162,6 +162,15 @@ def main() -> int:
             errors.append("SegaTouchOverlay.kt must define pure SegaLayout geometry")
         if "fun SegaTouchOverlay(" not in overlay_text:
             errors.append("SegaTouchOverlay.kt must define SegaTouchOverlay composable")
+        if "OVERLAY: INWARD" not in overlay_text or "OVERLAY: BEZEL" not in overlay_text:
+            errors.append("SegaTouchOverlay.kt must offer both inward and bezel overlay options")
+    main_activity = (
+        ROOT / "frontends" / "android" / "app" / "src" / "main" / "java" / "com" / "sovereign" / "genemu" / "MainActivity.kt"
+    )
+    if not main_activity.exists():
+        errors.append("Missing frontends/android/app/src/main/java/com/sovereign/genemu/MainActivity.kt")
+    elif "FLAG_KEEP_SCREEN_ON" not in main_activity.read_text(encoding="utf-8"):
+        errors.append("MainActivity.kt must keep the screen awake during gameplay (FLAG_KEEP_SCREEN_ON)")
 
     if (ROOT / "frontends" / "web" / "audio-worklet.js").exists():
         errors.append("Obsolete duplicate frontends/web/audio-worklet.js must not exist")

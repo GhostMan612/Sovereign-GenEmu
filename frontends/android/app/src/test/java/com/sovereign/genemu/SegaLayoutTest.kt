@@ -126,6 +126,33 @@ class SegaLayoutTest {
     }
 
     @Test
+    fun controlsRemainIn62PercentThumbZoneAndShiftInwardTowardWindowCenter() {
+        // Vertical thumb zone stays at the original ~62% down-screen placement.
+        assertEquals(0.62f, SegaLayout.THUMB_CENTER_FRACTION, 0.0001f)
+        assertEquals(720f * 0.62f, motoHeightDp * SegaLayout.THUMB_CENTER_FRACTION * 1.75f, 0.5f)
+
+        val columns = SegaLayout.computeColumns(motoWidthDp, motoHeightDp)
+        val leftCenter = SegaLayout.leftControlCenterXDp(columns.bezelWidthDp)
+        val rightCenter = SegaLayout.rightControlCenterXDp(motoWidthDp, columns.bezelWidthDp)
+        // Both clusters moved inward toward the window center relative to their bezel centers.
+        assertTrue("$leftCenter should be inward of left bezel center", leftCenter > columns.bezelWidthDp / 2f)
+        assertTrue("$rightCenter should be inward of right bezel center", rightCenter < motoWidthDp - columns.bezelWidthDp / 2f)
+        assertEquals(SegaLayout.CONTROL_INWARD_SHIFT_DP, leftCenter - columns.bezelWidthDp / 2f, 0.001f)
+        assertEquals(SegaLayout.CONTROL_INWARD_SHIFT_DP, motoWidthDp - columns.bezelWidthDp / 2f - rightCenter, 0.001f)
+
+        // Controls intentionally float over the side edges of the centered 4:3 viewport now.
+        val viewportLeft = columns.bezelWidthDp
+        val viewportRight = motoWidthDp - columns.bezelWidthDp
+        val dpadRadius = SegaLayout.dpadDiameterDp(columns.bezelWidthDp, motoHeightDp) / 2f
+        assertTrue("D-pad should overlap viewport edge", leftCenter + dpadRadius > viewportLeft)
+        val face = SegaLayout.faceCluster(threeButtonMode = false)
+        assertTrue("Face cluster should overlap viewport edge", rightCenter - face.widthDp / 2f < viewportRight)
+        // Symmetric-ish inward reach, still well clear of the center of the game.
+        assertTrue(leftCenter + dpadRadius < motoWidthDp / 2f)
+        assertTrue(rightCenter - face.widthDp / 2f > motoWidthDp / 2f)
+    }
+
+    @Test
     fun dpadHasRadialDeadzoneAndGenerousDiagonalSectors() {
         // 18% center deadzone: inside is neutral, just outside starts reporting.
         assertEquals(0, SegaLayout.dpadTouchMask(0f, 0f))
@@ -268,6 +295,39 @@ class SegaLayoutTest {
                 assertTrue(hit == 0 || hit == InputMapper.BTN_A || hit == InputMapper.BTN_B || hit == InputMapper.BTN_C)
             }
         }
+    }
+
+    @Test
+    fun bezelOverlayOptionKeepsControlsClearOfViewport() {
+        val columns = SegaLayout.computeColumns(motoWidthDp, motoHeightDp)
+        val cutoutLeft = 40f // 70 px physical notch at 1.75 px/dp
+        val cutoutRight = 40f
+        val bezelLeftCenter = SegaLayout.bezelDpadCenterXDp(columns.bezelWidthDp, cutoutLeft)
+        val bezelRightCenter = SegaLayout.bezelFaceCenterXDp(motoWidthDp, columns.bezelWidthDp, cutoutRight)
+        val leftAvailable = columns.bezelWidthDp - cutoutLeft
+        val leftDiameter = SegaLayout.dpadDiameterDp(leftAvailable, motoHeightDp)
+        val rightAvailable = columns.bezelWidthDp - cutoutRight
+        val face = SegaLayout.faceCluster(threeButtonMode = false)
+        val scale = SegaLayout.faceClusterScale(face.widthDp, rightAvailable)
+        val viewportLeft = columns.bezelWidthDp
+        val viewportRight = motoWidthDp - columns.bezelWidthDp
+
+        // D-pad reserves 4 dp per side; cluster scale reserves 2 dp per side for cutout clearance.
+        val clusterLeft = bezelRightCenter - face.widthDp * scale / 2f
+        val clusterRight = bezelRightCenter + face.widthDp * scale / 2f
+        assertEquals(cutoutLeft + 4f, bezelLeftCenter - leftDiameter / 2f, 0.05f)
+        assertEquals(cutoutRight + 2f, motoWidthDp - clusterRight, 0.05f)
+
+        // Classic bezel option stays entirely within its side bezels (zero viewport overlap).
+        assertTrue(bezelLeftCenter - leftDiameter / 2f >= cutoutLeft)
+        assertTrue(bezelLeftCenter + leftDiameter / 2f <= viewportLeft)
+        assertTrue(clusterLeft >= viewportRight)
+        assertTrue(clusterRight <= motoWidthDp - cutoutRight)
+        assertTrue("Classic cutout-safe bezel shrinks cluster to fit", scale < 1f)
+        // Inward option keeps the full-size cluster and actually crosses the viewport edge.
+        assertEquals(1f, SegaLayout.faceClusterScale(face.widthDp, columns.bezelWidthDp), 0.001f)
+        assertTrue(SegaLayout.leftControlCenterXDp(columns.bezelWidthDp) > bezelLeftCenter)
+        assertTrue(SegaLayout.rightControlCenterXDp(motoWidthDp, columns.bezelWidthDp) < bezelRightCenter)
     }
 
     @Test

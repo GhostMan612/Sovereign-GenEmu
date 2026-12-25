@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     private var hasExternalGamepad by mutableStateOf(false)
     private var crtEnabled by mutableStateOf(false)
     private var sixButtonMode by mutableStateOf(true)
+    private var inwardOverlay by mutableStateOf(true)
 
     private var activeGamepadMask = 0
 
@@ -70,12 +71,15 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep the display awake while the emulator is in the foreground (auto-released when backgrounded).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
         engine = EmulatorEngine(filesDir) { fps, _ ->
             runOnUiThread { liveFps = fps }
         }
-        sixButtonMode = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
-            .getBoolean(KEY_SIX_BUTTON_MODE, true)
+        val uiPrefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+        sixButtonMode = uiPrefs.getBoolean(KEY_SIX_BUTTON_MODE, true)
+        inwardOverlay = uiPrefs.getBoolean(KEY_INWARD_OVERLAY, true)
         engine.setSixButtonPad(sixButtonMode)
         hasExternalGamepad = InputMapper.hasExternalGamepad()
         inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
@@ -240,6 +244,14 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
             .apply()
     }
 
+    private fun updateInwardOverlay(enabled: Boolean) {
+        inwardOverlay = enabled
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_INWARD_OVERLAY, enabled)
+            .apply()
+    }
+
     @Composable
     private fun GenEmuScreen() {
         Box(
@@ -259,6 +271,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                     statusMessage = statusMessage,
                     showTouchControls = !hasExternalGamepad,
                     sixButtonMode = sixButtonMode,
+                    inwardOverlay = inwardOverlay,
                     crtEnabled = crtEnabled,
                     onOpenRom = { openRomLauncher.launch(arrayOf("*/*")) },
                     onQuickSave = {
@@ -271,6 +284,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                         crtEnabled = !crtEnabled
                         engine.crtScanlinesEnabled = crtEnabled
                     },
+                    onToggleInwardOverlay = { updateInwardOverlay(!inwardOverlay) },
                     onReset = {
                         engine.resetSoft()
                         statusMessage = "Soft reset"
@@ -356,5 +370,6 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     companion object {
         private const val UI_PREFS = "genemu_ui"
         private const val KEY_SIX_BUTTON_MODE = "six_button_mode"
+        private const val KEY_INWARD_OVERLAY = "inward_overlay"
     }
 }
