@@ -127,6 +127,8 @@ def main() -> int:
         errors.append("Missing frontends/android/app/src/main/AndroidManifest.xml")
     else:
         am_text = android_manifest.read_text(encoding="utf-8")
+        if 'android:screenOrientation="sensorLandscape"' not in am_text:
+            errors.append('AndroidManifest.xml must lock MainActivity to android:screenOrientation="sensorLandscape"')
         if 'android:allowBackup="false"' not in am_text:
             errors.append('AndroidManifest.xml must declare android:allowBackup="false"')
         for forbidden_perm in (
@@ -143,11 +145,23 @@ def main() -> int:
         if "useLegacyPackaging = false" not in gr_text or '"arm64-v8a"' not in gr_text:
             errors.append("Android build.gradle.kts must set useLegacyPackaging = false and include arm64-v8a")
 
-    # 6. Verify all 12 work orders, verification evidence, and no obsolete duplicate web worklet
-    for i in range(1, 13):
+    # 6. Verify all 13 work orders, verification evidence, and no obsolete duplicate web worklet
+    for i in range(1, 14):
         wo = ROOT / "work_orders" / f"WO-{i:03d}.md"
         if not wo.exists():
             errors.append(f"Missing work order file: {wo.relative_to(ROOT)}")
+
+    sega_overlay = (
+        ROOT / "frontends" / "android" / "app" / "src" / "main" / "java" / "com" / "sovereign" / "genemu" / "SegaTouchOverlay.kt"
+    )
+    if not sega_overlay.exists():
+        errors.append("Missing frontends/android/app/src/main/java/com/sovereign/genemu/SegaTouchOverlay.kt")
+    else:
+        overlay_text = sega_overlay.read_text(encoding="utf-8")
+        if "object SegaLayout" not in overlay_text:
+            errors.append("SegaTouchOverlay.kt must define pure SegaLayout geometry")
+        if "fun SegaTouchOverlay(" not in overlay_text:
+            errors.append("SegaTouchOverlay.kt must define SegaTouchOverlay composable")
 
     if (ROOT / "frontends" / "web" / "audio-worklet.js").exists():
         errors.append("Obsolete duplicate frontends/web/audio-worklet.js must not exist")
@@ -164,7 +178,7 @@ def main() -> int:
 
     print(
         "HOSTILE AUDIT PASS: Clean-room, zero-unsafe/zero-dep core, manifests, "
-        "wired assets (0 dead), Android 15 security/16KB config, verification evidence, and WO-001..012 verified."
+        "wired assets (0 dead), Android 15 security/16KB config, sensorLandscape lock, verification evidence, and WO-001..013 verified."
     )
     return 0
 

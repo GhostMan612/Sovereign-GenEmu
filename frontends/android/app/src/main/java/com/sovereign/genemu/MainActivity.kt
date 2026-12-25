@@ -3,31 +3,26 @@ package com.sovereign.genemu
 import android.content.Context
 import android.hardware.input.InputManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -37,20 +32,20 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import java.util.Locale
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     private lateinit var engine: EmulatorEngine
@@ -58,14 +53,14 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
 
     private var loadedTitle by mutableStateOf<String?>(null)
     private var statusMessage by mutableStateOf("Offline clean-room Genesis core ready")
+    private var regionLabel by mutableStateOf("")
+    private var crc32Hex by mutableStateOf("")
     private var liveFps by mutableDoubleStateOf(0.0)
     private var hasExternalGamepad by mutableStateOf(false)
-    private var showSettings by mutableStateOf(false)
     private var crtEnabled by mutableStateOf(false)
+    private var sixButtonMode by mutableStateOf(true)
 
     private var activeGamepadMask = 0
-    private var activeDpadTouchMask = 0
-    private var activeFaceTouchMask by mutableIntStateOf(0)
 
     private val openRomLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -75,9 +70,13 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersiveFullscreen()
         engine = EmulatorEngine(filesDir) { fps, _ ->
             runOnUiThread { liveFps = fps }
         }
+        sixButtonMode = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_SIX_BUTTON_MODE, true)
+        engine.setSixButtonPad(sixButtonMode)
         hasExternalGamepad = InputMapper.hasExternalGamepad()
         inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
         inputManager?.registerInputDeviceListener(this, null)
@@ -90,7 +89,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF38BDF8),
-                    background = Color(0xFF0B101A),
+                    background = Color(0xFF05070B),
                     surface = Color(0xFF141C2B),
                 )
             ) {
@@ -99,13 +98,35 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         }
     }
 
+    /** Sticky immersive fullscreen + short-edges cutout layout (`WO-013`). */
+    private fun applyImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveFullscreen()
         hasExternalGamepad = InputMapper.hasExternalGamepad()
         engine.resume()
     }
 
     override fun onPause() {
+        engine.setTouchButtons(0)
         engine.pause()
         super.onPause()
     }
@@ -188,7 +209,10 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         val summary = engine.loadRom(bytes)
         if (summary != null) {
             loadedTitle = summary.title.ifBlank { "Genesis ROM" }
+            regionLabel = summary.region
+            crc32Hex = summary.crc32Hex
             statusMessage = "${summary.region} • ${summary.crc32Hex}"
+            engine.setSixButtonPad(sixButtonMode)
             engine.resume()
         } else {
             statusMessage = "Unsupported or invalid Genesis ROM"
@@ -199,13 +223,21 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         val summary = engine.loadRom(ByteArray(0))
         if (summary != null) {
             loadedTitle = summary.title
+            regionLabel = summary.region
+            crc32Hex = summary.crc32Hex
             statusMessage = "${summary.region} • ${summary.crc32Hex}"
+            engine.setSixButtonPad(sixButtonMode)
             engine.resume()
         }
     }
 
-    private fun syncTouchMask() {
-        engine.setTouchButtons(activeDpadTouchMask or activeFaceTouchMask)
+    private fun updateSixButtonMode(enabled: Boolean) {
+        sixButtonMode = enabled
+        engine.setSixButtonPad(enabled)
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SIX_BUTTON_MODE, enabled)
+            .apply()
     }
 
     @Composable
@@ -213,35 +245,95 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B101A))
+                .background(Color(0xFF05070B))
         ) {
             if (loadedTitle == null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                LauncherScreen()
+            } else {
+                SegaTouchOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                    hudTitle = loadedTitle ?: "",
+                    liveFps = liveFps,
+                    regionLabel = regionLabel,
+                    crc32Hex = crc32Hex,
+                    statusMessage = statusMessage,
+                    showTouchControls = !hasExternalGamepad,
+                    sixButtonMode = sixButtonMode,
+                    crtEnabled = crtEnabled,
+                    onOpenRom = { openRomLauncher.launch(arrayOf("*/*")) },
+                    onQuickSave = {
+                        statusMessage = if (engine.quickSave()) "State saved" else "Save failed"
+                    },
+                    onQuickLoad = {
+                        statusMessage = if (engine.quickLoad()) "State loaded" else "No state"
+                    },
+                    onToggleCrt = {
+                        crtEnabled = !crtEnabled
+                        engine.crtScanlinesEnabled = crtEnabled
+                    },
+                    onReset = {
+                        engine.resetSoft()
+                        statusMessage = "Soft reset"
+                    },
+                    onToggleSixButtonMode = { updateSixButtonMode(!sixButtonMode) },
+                    onTouchMaskChange = { engine.setTouchButtons(it) },
                 ) {
-                    Text(
-                        text = "Sovereign GenEmu",
-                        color = Color.White,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
+                    AndroidView(
+                        factory = { ctx -> createEmulatorGlView(ctx, engine) },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = statusMessage,
-                        color = Color(0xFF94A3B8),
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun LauncherScreen() {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF0F1622))
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "Sovereign GenEmu",
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Clean-room Sega Genesis emulator • Offline",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = statusMessage,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = { openRomLauncher.launch(arrayOf("*/*")) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text("Open ROM (SAF)")
                     }
-                    Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { launchCleanRoomDemo() },
                         shape = RoundedCornerShape(12.dp),
@@ -249,224 +341,20 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                         Text("Run Clean-Room Demo")
                     }
                 }
-            } else {
-                AndroidView(
-                    factory = { ctx -> createEmulatorGlView(ctx, engine) },
-                    modifier = Modifier.fillMaxSize(),
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Landscape • Immersive fullscreen • Zero network/storage permissions",
+                    color = Color(0xFF64748B),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .systemBarsPadding()
-                ) {
-                    // Restrained top HUD pill (tucks secondary actions inside Menu)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (liveFps > 0.0) {
-                                String.format(Locale.ROOT, "%s  •  %.1f fps  •  %s", loadedTitle, liveFps, statusMessage)
-                            } else {
-                                "${loadedTitle ?: ""}  •  $statusMessage"
-                            },
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .padding(end = 8.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0x990B101A))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                        OutlinedButton(
-                            onClick = { showSettings = !showSettings },
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (showSettings) "Close" else "Menu", fontSize = 12.sp)
-                        }
-                    }
-
-                    if (showSettings) {
-                        val menuPad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 56.dp, end = 12.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xDD141C2B))
-                                .padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Button(
-                                onClick = {
-                                    showSettings = false
-                                    openRomLauncher.launch(arrayOf("*/*"))
-                                },
-                                contentPadding = menuPad,
-                            ) { Text("ROM", fontSize = 11.sp) }
-                            Button(
-                                onClick = {
-                                    statusMessage = if (engine.quickSave()) "State saved" else "Save failed"
-                                },
-                                contentPadding = menuPad,
-                            ) { Text("Save", fontSize = 11.sp) }
-                            Button(
-                                onClick = {
-                                    statusMessage = if (engine.quickLoad()) "State loaded" else "No state"
-                                },
-                                contentPadding = menuPad,
-                            ) { Text("Load", fontSize = 11.sp) }
-                            Button(
-                                onClick = {
-                                    crtEnabled = !crtEnabled
-                                    engine.crtScanlinesEnabled = crtEnabled
-                                },
-                                contentPadding = menuPad,
-                            ) { Text(if (crtEnabled) "CRT: ON" else "CRT: OFF", fontSize = 11.sp) }
-                            Button(
-                                onClick = { engine.resetSoft() },
-                                contentPadding = menuPad,
-                            ) { Text("Reset", fontSize = 11.sp) }
-                        }
-                    }
-
-                    // Auto-hiding translucent 6-button touch overlay when Bluetooth/USB HID gamepad is absent
-                    if (!hasExternalGamepad) {
-                        TouchOverlay(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-                }
             }
         }
     }
 
-    @Composable
-    private fun TouchOverlay(modifier: Modifier = Modifier) {
-        Column(
-            modifier = modifier,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Compact centered Mode / Start pills above main thumb row (fits cleanly in 411dp portrait & landscape)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TouchPillButton("MODE", InputMapper.BTN_MODE)
-                TouchPillButton("START", InputMapper.BTN_START)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                // 8-way touch D-pad
-                Box(
-                    modifier = Modifier
-                        .size(116.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x661E293B))
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragEnd = {
-                                    activeDpadTouchMask = 0
-                                    syncTouchMask()
-                                },
-                                onDragCancel = {
-                                    activeDpadTouchMask = 0
-                                    syncTouchMask()
-                                },
-                                onDrag = { change, _ ->
-                                    val cx = size.width / 2f
-                                    val cy = size.height / 2f
-                                    val nx = ((change.position.x - cx) / cx).coerceIn(-1f, 1f)
-                                    val ny = ((change.position.y - cy) / cy).coerceIn(-1f, 1f)
-                                    activeDpadTouchMask = InputMapper.dpadTouchToMask(nx, ny)
-                                    syncTouchMask()
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("D-PAD", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                // 6-button cluster (X Y Z over A B C)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TouchRoundButton("X", InputMapper.BTN_X)
-                        TouchRoundButton("Y", InputMapper.BTN_Y)
-                        TouchRoundButton("Z", InputMapper.BTN_Z)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TouchRoundButton("A", InputMapper.BTN_A)
-                        TouchRoundButton("B", InputMapper.BTN_B)
-                        TouchRoundButton("C", InputMapper.BTN_C)
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun TouchRoundButton(label: String, bit: Int) {
-        val pressed = (activeFaceTouchMask and bit) != 0
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(if (pressed) Color(0xCC38BDF8) else Color(0x771E293B))
-                .pointerInput(bit) {
-                    detectTapGestures(
-                        onPress = {
-                            activeFaceTouchMask = activeFaceTouchMask or bit
-                            syncTouchMask()
-                            tryAwaitRelease()
-                            activeFaceTouchMask = activeFaceTouchMask and bit.inv()
-                            syncTouchMask()
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-
-    @Composable
-    private fun TouchPillButton(label: String, bit: Int) {
-        val pressed = (activeFaceTouchMask and bit) != 0
-        Box(
-            modifier = Modifier
-                .width(58.dp)
-                .height(28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (pressed) Color(0xCC38BDF8) else Color(0x771E293B))
-                .pointerInput(bit) {
-                    detectTapGestures(
-                        onPress = {
-                            activeFaceTouchMask = activeFaceTouchMask or bit
-                            syncTouchMask()
-                            tryAwaitRelease()
-                            activeFaceTouchMask = activeFaceTouchMask and bit.inv()
-                            syncTouchMask()
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(label, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-        }
+    companion object {
+        private const val UI_PREFS = "genemu_ui"
+        private const val KEY_SIX_BUTTON_MODE = "six_button_mode"
     }
 }
