@@ -7,8 +7,10 @@ Cargo.lock
 
 # Android / Gradle
 frontends/android/.gradle/
+frontends/android/.kotlin/
 frontends/android/build/
 frontends/android/app/build/
+frontends/android/app/src/main/jniLibs/
 frontends/android/local.properties
 *.apk
 *.aab
@@ -17,6 +19,7 @@ frontends/android/local.properties
 frontends/web/node_modules/
 frontends/web/dist/
 frontends/web/pkg/
+frontends/web/src/pkg/
 
 # ROMs & Save Files (NEVER commit commercial ROMs)
 *.bin
