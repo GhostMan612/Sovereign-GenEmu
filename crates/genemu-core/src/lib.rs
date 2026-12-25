@@ -2,6 +2,7 @@
 //! Sovereign GenEmu — Zero-dependency clean-room Sega Genesis (Mega Drive) core.
 
 pub mod bus;
+pub mod cpu_m68k;
 pub mod input;
 pub mod rom;
 pub mod savestate;
