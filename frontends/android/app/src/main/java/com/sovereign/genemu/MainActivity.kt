@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -275,7 +277,11 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                             },
                             color = Color(0xFFE2E8F0),
                             fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0x990B101A))
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -283,12 +289,14 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                         OutlinedButton(
                             onClick = { showSettings = !showSettings },
                             shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
                             Text(if (showSettings) "Close" else "Menu", fontSize = 12.sp)
                         }
                     }
 
                     if (showSettings) {
+                        val menuPad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -298,21 +306,36 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                                 .padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Button(onClick = {
-                                showSettings = false
-                                openRomLauncher.launch(arrayOf("*/*"))
-                            }) { Text("ROM", fontSize = 11.sp) }
-                            Button(onClick = {
-                                statusMessage = if (engine.quickSave()) "State saved" else "Save failed"
-                            }) { Text("Save", fontSize = 11.sp) }
-                            Button(onClick = {
-                                statusMessage = if (engine.quickLoad()) "State loaded" else "No state"
-                            }) { Text("Load", fontSize = 11.sp) }
-                            Button(onClick = {
-                                crtEnabled = !crtEnabled
-                                engine.crtScanlinesEnabled = crtEnabled
-                            }) { Text(if (crtEnabled) "CRT: ON" else "CRT: OFF", fontSize = 11.sp) }
-                            Button(onClick = { engine.resetSoft() }) { Text("Reset", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    showSettings = false
+                                    openRomLauncher.launch(arrayOf("*/*"))
+                                },
+                                contentPadding = menuPad,
+                            ) { Text("ROM", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    statusMessage = if (engine.quickSave()) "State saved" else "Save failed"
+                                },
+                                contentPadding = menuPad,
+                            ) { Text("Save", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    statusMessage = if (engine.quickLoad()) "State loaded" else "No state"
+                                },
+                                contentPadding = menuPad,
+                            ) { Text("Load", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    crtEnabled = !crtEnabled
+                                    engine.crtScanlinesEnabled = crtEnabled
+                                },
+                                contentPadding = menuPad,
+                            ) { Text(if (crtEnabled) "CRT: ON" else "CRT: OFF", fontSize = 11.sp) }
+                            Button(
+                                onClick = { engine.resetSoft() },
+                                contentPadding = menuPad,
+                            ) { Text("Reset", fontSize = 11.sp) }
                         }
                     }
 

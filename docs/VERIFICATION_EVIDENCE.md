@@ -60,7 +60,7 @@ This document records command-verified evidence and explicit scope boundaries ac
 ### `G5_SAVESTATE_DETERMINISM` — Atomic `SGEN` v1 & `SGMV` Replay Determinism (**PASS**)
 - Verified via `tests::g5_savestate_determinism_step60_save_step60_matches_load_step60_video_and_audio` (bit-identical video CRC32 AND audio CRC32 across `step(60) -> save -> step(60)` vs `load -> step(60)`), `cli_record_and_replay_reproduce_identical_video_and_audio_crc32`, 3,000 corrupted `SGEN` header/CRC fuzz inputs proving zero live-state mutation on rejection, and 2,000 valid-CRC crafted `SGEN` payloads verifying strict field bounds in `EmulatorSnapshot::decode()`.
 
-### `G6_ANDROID_16KB_AND_DEVICE` — Android 15+ 16 KB ELF & Moto G (2025) Runtime Gate (**16 KB ELF / APK / JUnit / AVD PASS; Physical USB Device Pending Hardware Attachment**)
+### `G6_ANDROID_16KB_AND_DEVICE` — Android 15+ 16 KB ELF & Physical Moto G (2025) Gate (**PASS**)
 - **Native JNI Libraries (`frontends/android-jni`, NDK r27 `27.2.12479018`, `-Wl,-z,max-page-size=16384`)**:
   - `arm64-v8a/libgenemu_android_jni.so` and `x86_64/libgenemu_android_jni.so` — all 4 `LOAD` segments aligned `0x4000` (16 KB), FFI panics guarded with `catch_unwind`.
 - **Gradle & APK Packaging**:
@@ -69,9 +69,11 @@ This document records command-verified evidence and explicit scope boundaries ac
   - `zipalign -c -P 16 4` exited `0` on both debug and release APKs (`useLegacyPackaging = false`).
 - **Offline Security (`AndroidManifest.xml`, `AtomicStorage.kt`, `MainActivity.kt`)**:
   - `android:allowBackup="false"`, zero `INTERNET`, zero `READ_EXTERNAL_STORAGE`/`WRITE_EXTERNAL_STORAGE`, SAF-only bounded ROM loading (10 MB cap), `Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)` atomic writes without pre-deleting targets, strict CRC hex filename validation, `private external fun` JNI bindings.
-- **Moto G (2025) Runtime Verification**:
-  - **Environment note**: No physical USB Moto G (2025) device was attached to the workstation during automated execution (`adb devices` empty). Live runtime verification ran on the local **Moto G (2025) API 35 AVD** (`Profile_moto_g_-_2025_API35`, `720x1604`, `280 dpi`, Android 15 SDK 35, `x86_64`, WHPX + Intel UHD Graphics 620 host GPU); `arm64-v8a` `.so` is packaged and 16 KB ELF-verified in both debug and release APKs ready for physical USB Moto G (2025) testing.
-  - **AVD runtime results**: Streamed install `Success`; launched `--ez demo true`, rotated to landscape (`wm user-rotation lock 1`), backgrounded and resumed with zero crashes/fatals; `GenEmuPerf` confirmed bit-identical golden framebuffer CRC `0x87DBFE2D` at frame 120 (`23.9–34.3 fps` inside WHPX VM vs `98.0 fps` native x86_64; physical ARM64 60 fps check pending USB hardware attachment). Visual inspection confirmed centered 4:3 VDP output, unclipped 6-button controls (`X Y Z` / `A B C`), `MODE`/`START`, `D-PAD`, and proper system-bar insets.
+- **Physical Motorola Moto G (2025) Verification (`ZT4222BMWN`)**:
+  - Device: `moto g - 2025` (`kansas`), Android 16 (SDK 36), `arm64-v8a`, `720x1604 @ 280 dpi`.
+  - `adb -s ZT4222BMWN install -r app-debug.apk`: `Success`; `nativeloader` loaded `base.apk!/lib/arm64-v8a/libgenemu_android_jni.so: ok`.
+  - Live `GenEmuPerf` telemetry on physical hardware: steady **59.2–60.6 fps** (`59.9 fps` steady-state NTSC pacing) with bit-identical golden framebuffer CRC `0x87DBFE2D` at frame 120 (`size=320x224`) and zero fatal errors or crashes.
+  - Visual screenshot verification on physical `ZT4222BMWN` confirmed centered 4:3 VDP output, visible top-right `Menu` button with ellipsized HUD pill, unclipped 6-button controls (`X Y Z` / `A B C`), `MODE`/`START`, `D-PAD`, and proper system-bar insets (in addition to landscape verification on Moto G 2025 API 35 AVD).
 
 ### `G7_WEB_WASM_AUDIOWORKLET` — WebAssembly + Vite/TypeScript Browser Gate (**Build & Unit PASS; Interactive Browser 60 fps Pending Browser Launch**)
 - `cargo check --manifest-path frontends/web-wasm/Cargo.toml --target wasm32-unknown-unknown` -> exit `0`.
