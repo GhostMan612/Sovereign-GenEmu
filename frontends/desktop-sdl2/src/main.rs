@@ -2,7 +2,9 @@
 
 use genemu_core::input::{buttons, PadType};
 use genemu_core::rom::build_cleanroom_homebrew_rom;
-use genemu_core::{GenEmu, DEFAULT_ACTIVE_HEIGHT, DEFAULT_ACTIVE_WIDTH, DEFAULT_SAMPLE_RATE_HZ};
+use genemu_core::{
+    save_sram_atomic, GenEmu, DEFAULT_ACTIVE_HEIGHT, DEFAULT_ACTIVE_WIDTH, DEFAULT_SAMPLE_RATE_HZ,
+};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::controller::{Axis, Button, GameController};
 use sdl2::event::{Event, WindowEvent};
@@ -234,6 +236,13 @@ fn main() {
         emu.set_pad_type(1, PadType::ThreeButton);
     }
 
+    let sram_path = cfg.rom_path.as_ref().map(|p| p.with_extension("srm"));
+    if let Some(ref sp) = sram_path {
+        if let Ok(bytes) = fs::read(sp) {
+            emu.load_sram(&bytes);
+        }
+    }
+
     let sdl = sdl2::init().unwrap_or_else(|err| {
         eprintln!("SDL2 init error: {err}");
         process::exit(1);
@@ -427,6 +436,14 @@ fn main() {
         let elapsed = frame_start.elapsed();
         if elapsed < frame_duration {
             thread::sleep(frame_duration - elapsed);
+        }
+    }
+
+    if let Some(ref sp) = sram_path {
+        if let Some(dirty) = emu.take_sram_if_dirty() {
+            if let Err(err) = save_sram_atomic(sp, &dirty) {
+                eprintln!("Atomic SRAM flush failed: {err}");
+            }
         }
     }
 }

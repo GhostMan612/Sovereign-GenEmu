@@ -38,6 +38,24 @@ impl Region {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SramMode {
+    Word16 = 0,
+    EvenOnly = 1,
+    OddOnly = 2,
+}
+
+impl SramMode {
+    pub fn from_header_byte(b: u8) -> Self {
+        match (b >> 3) & 0x03 {
+            0x03 => SramMode::OddOnly,
+            0x02 => SramMode::EvenOnly,
+            _ => SramMode::Word16,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RomHeader {
     pub console_name: String,
@@ -49,6 +67,7 @@ pub struct RomHeader {
     pub rom_start: u32,
     pub rom_end: u32,
     pub sram_enabled: bool,
+    pub sram_mode: SramMode,
     pub sram_start: u32,
     pub sram_end: u32,
     pub region: Region,
@@ -84,6 +103,11 @@ impl RomHeader {
         let rom_end = u32::from_be_bytes([rom[0x1A4], rom[0x1A5], rom[0x1A6], rom[0x1A7]]);
 
         let sram_enabled = rom[0x1B0] == b'R' && rom[0x1B1] == b'A';
+        let sram_mode = if sram_enabled {
+            SramMode::from_header_byte(rom[0x1B2])
+        } else {
+            SramMode::OddOnly
+        };
         let sram_start = if sram_enabled {
             u32::from_be_bytes([rom[0x1B4], rom[0x1B5], rom[0x1B6], rom[0x1B7]])
         } else {
@@ -109,6 +133,7 @@ impl RomHeader {
             rom_start,
             rom_end,
             sram_enabled,
+            sram_mode,
             sram_start,
             sram_end,
             region,
