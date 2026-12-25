@@ -1,13 +1,17 @@
-//! Motorola 68000 CPU core (WO-002 Part 1).
+//! Motorola 68000 CPU core (WO-002 Part 1 + WO-003 Part 2).
 
+pub mod bcd;
 pub mod decode;
 pub mod ea;
+pub mod exceptions;
 pub mod exec;
 pub mod flags;
+pub mod muldiv;
 
 use crate::bus::MemoryBus;
 use decode::decode_opcode;
-use flags::{FLAG_S, SR_MASK};
+use exceptions::VEC_TRACE;
+use flags::{FLAG_S, FLAG_T, SR_MASK};
 
 /// Narrow bus interface implemented by `MemoryBus` and by flat-memory test harnesses.
 pub trait M68kBus {
@@ -229,7 +233,7 @@ impl M68k {
     }
 
     #[inline]
-    pub(crate) fn push_u32(&mut self, bus: &mut impl M68kBus, val: u32) {
+    pub fn push_u32(&mut self, bus: &mut impl M68kBus, val: u32) {
         self.a[7] = self.a[7].wrapping_sub(4);
         bus.write_u32_be(self.a[7], val);
     }
@@ -249,13 +253,22 @@ impl M68k {
     }
 
     pub fn step(&mut self, bus: &mut impl M68kBus) -> u32 {
+        if let Some(irq_cycles) = self.service_pending_irq(bus) {
+            self.cycles += u64::from(irq_cycles);
+            return irq_cycles;
+        }
         if self.stopped {
             self.cycles += 4;
             return 4;
         }
+        let opcode_pc = self.pc;
+        let trace_active = (self.sr & FLAG_T) != 0;
         let op = self.fetch_u16(bus);
         let kind = decode_opcode(op);
-        let c = self.exec_op(op, kind, bus);
+        let (mut c, trapped) = self.exec_op(op, kind, opcode_pc, bus);
+        if trace_active && !trapped && !self.stopped {
+            c += self.raise_exception(VEC_TRACE, self.pc, bus);
+        }
         self.sync_stack_mirrors();
         self.cycles += u64::from(c);
         c
