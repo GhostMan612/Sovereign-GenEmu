@@ -7,49 +7,57 @@ use std::process;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    match run_cli(&args) {
+        Ok(output) => {
+            if !output.is_empty() {
+                println!("{output}");
+            }
+        }
+        Err((code, msg)) => {
+            eprintln!("{msg}");
+            process::exit(code);
+        }
+    }
+}
+
+pub fn run_cli(args: &[String]) -> Result<String, (i32, String)> {
     if args.len() < 3 {
-        eprintln!("Usage:");
-        eprintln!("  genemu-cli --info <rom_path>");
-        eprintln!("  genemu-cli --headless <frames> <rom_path>");
-        process::exit(2);
+        return Err((
+            2,
+            "Usage:\n  genemu-cli --info <rom_path>\n  genemu-cli --headless <frames> <rom_path>"
+                .to_string(),
+        ));
     }
 
     match args[1].as_str() {
         "--info" => {
-            let rom = read_rom(&args[2]);
+            let rom = read_rom(&args[2])?;
             let mut emu = GenEmu::new(DEFAULT_SAMPLE_RATE_HZ);
             match emu.load_rom(&rom) {
-                Ok(hdr) => {
-                    println!("Console:  {}", hdr.console_name);
-                    println!("Title:    {}", hdr.overseas_title);
-                    println!("Region:   {:?}", hdr.region);
-                    println!("Size:     {} bytes", hdr.size_bytes);
-                    println!("CRC32:    0x{:08X}", hdr.crc32);
-                    println!(
-                        "Checksum: header=0x{:04X} computed=0x{:04X}",
-                        hdr.header_checksum, hdr.computed_checksum
-                    );
-                }
-                Err(err) => {
-                    eprintln!("Error loading ROM: {err}");
-                    process::exit(1);
-                }
+                Ok(hdr) => Ok(format!(
+                    "Console:  {}\nTitle:    {}\nRegion:   {:?}\nSize:     {} bytes\nCRC32:    0x{:08X}\nChecksum: header=0x{:04X} computed=0x{:04X}",
+                    hdr.console_name,
+                    hdr.overseas_title,
+                    hdr.region,
+                    hdr.size_bytes,
+                    hdr.crc32,
+                    hdr.header_checksum,
+                    hdr.computed_checksum
+                )),
+                Err(err) => Err((1, format!("Error loading ROM: {err}"))),
             }
         }
         "--headless" => {
             if args.len() < 4 {
-                eprintln!("Missing <rom_path> for --headless");
-                process::exit(2);
+                return Err((2, "Missing <rom_path> for --headless".to_string()));
             }
-            let frames: u64 = args[2].parse().unwrap_or_else(|_| {
-                eprintln!("Invalid frame count: {}", args[2]);
-                process::exit(2);
-            });
-            let rom = read_rom(&args[3]);
+            let frames: u64 = args[2]
+                .parse()
+                .map_err(|_| (2, format!("Invalid frame count: {}", args[2])))?;
+            let rom = read_rom(&args[3])?;
             let mut emu = GenEmu::new(DEFAULT_SAMPLE_RATE_HZ);
             if let Err(err) = emu.load_rom(&rom) {
-                eprintln!("Error loading ROM: {err}");
-                process::exit(1);
+                return Err((1, format!("Error loading ROM: {err}")));
             }
             let mut audio_buf = vec![0i16; 4096];
             let mut total_samples = 0usize;
@@ -59,26 +67,80 @@ fn main() {
                 total_samples += emu.drain_audio_i16(&mut audio_buf);
             }
             if let Some(geom) = last_geom {
-                println!(
+                Ok(format!(
                     "Frames: {} ({}x{}) | FB CRC32: 0x{:08X} | Audio i16 drained: {}",
                     geom.frame_index,
                     geom.width,
                     geom.height,
                     emu.framebuffer_crc32(),
                     total_samples
-                );
+                ))
+            } else {
+                Ok("Frames: 0".to_string())
             }
         }
-        other => {
-            eprintln!("Unknown command: {other}");
-            process::exit(2);
-        }
+        other => Err((2, format!("Unknown command: {other}"))),
     }
 }
 
-fn read_rom(path: &str) -> Vec<u8> {
-    fs::read(path).unwrap_or_else(|err| {
-        eprintln!("Failed to read {path}: {err}");
-        process::exit(1);
-    })
+fn read_rom(path: &str) -> Result<Vec<u8>, (i32, String)> {
+    fs::read(path).map_err(|err| (1, format!("Failed to read {path}: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genemu_core::rom::compute_genesis_checksum;
+
+    fn write_temp_rom(tag: &str) -> std::path::PathBuf {
+        let mut rom = vec![0u8; 4096];
+        rom[0x100..0x10C].copy_from_slice(b"SEGA GENESIS");
+        rom[0x120..0x130].copy_from_slice(b"CLI TEST ROM    ");
+        rom[0x150..0x160].copy_from_slice(b"CLI TEST ROM    ");
+        rom[0x1F0] = b'U';
+        let csum = compute_genesis_checksum(&rom);
+        rom[0x18E..0x190].copy_from_slice(&csum.to_be_bytes());
+
+        let path =
+            env::temp_dir().join(format!("sovereign_genemu_cli_{tag}_{}.rom", process::id()));
+        fs::write(&path, &rom).expect("write temp rom");
+        path
+    }
+
+    #[test]
+    fn cli_info_and_headless_succeed() {
+        let path = write_temp_rom("info_headless");
+        let path_str = path.to_string_lossy().into_owned();
+
+        let info_out = run_cli(&["genemu-cli".into(), "--info".into(), path_str.clone()])
+            .expect("info command succeeds");
+        assert!(info_out.contains("SEGA GENESIS"));
+        assert!(info_out.contains("CLI TEST ROM"));
+
+        let run_out = run_cli(&[
+            "genemu-cli".into(),
+            "--headless".into(),
+            "4".into(),
+            path_str,
+        ])
+        .expect("headless command succeeds");
+        assert!(run_out.contains("Frames: 4"));
+        assert!(run_out.contains("FB CRC32: 0x"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cli_rejects_missing_and_unknown_args() {
+        let err_missing = run_cli(&["genemu-cli".into()]).unwrap_err();
+        assert_eq!(err_missing.0, 2);
+
+        let err_unknown = run_cli(&[
+            "genemu-cli".into(),
+            "--bogus".into(),
+            "nonexistent.rom".into(),
+        ])
+        .unwrap_err();
+        assert_eq!(err_unknown.0, 2);
+    }
 }

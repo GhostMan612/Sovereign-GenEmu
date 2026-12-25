@@ -22,3 +22,8 @@ jobs:
         run: cargo test --workspace
       - name: WASM Core Compile Check
         run: cargo check -p genemu-core --target wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Hostile Audit Gate
+        run: python3 scripts/run_hostile_audit.py

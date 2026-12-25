@@ -39,7 +39,9 @@ impl SaveStateHeader {
         }
         let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
         if version != SAVESTATE_VERSION {
-            return Err(GenEmuError::InvalidSaveState("unsupported save state version"));
+            return Err(GenEmuError::InvalidSaveState(
+                "unsupported save state version",
+            ));
         }
         let region = Region::from_byte(data[8])?;
         let rom_crc32 = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);

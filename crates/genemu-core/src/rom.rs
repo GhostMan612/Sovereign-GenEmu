@@ -65,7 +65,11 @@ impl RomHeader {
             return Err(GenEmuError::RomTooLarge(rom.len()));
         }
         // Detect interleaved Super Magic Drive (.smd) header signature.
-        if rom.len() >= 512 && rom[8] == 0xAA && rom[9] == 0xBB && (rom.len() - 512) % 16384 == 0 {
+        if rom.len() >= 512
+            && rom[8] == 0xAA
+            && rom[9] == 0xBB
+            && (rom.len() - 512).is_multiple_of(16384)
+        {
             return Err(GenEmuError::UnsupportedSmdFormat);
         }
 
@@ -117,7 +121,13 @@ impl RomHeader {
 fn read_ascii_trimmed(slice: &[u8]) -> String {
     slice
         .iter()
-        .map(|&b| if (0x20..=0x7E).contains(&b) { b as char } else { ' ' })
+        .map(|&b| {
+            if (0x20..=0x7E).contains(&b) {
+                b as char
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string()
