@@ -1,9 +1,17 @@
+[workspace]
+
 [package]
 name = "genemu-desktop"
 version = "0.1.0"
 edition = "2021"
-description = "Desktop SDL2 frontend for Sovereign GenEmu (WO-006)"
+license = "MIT"
+description = "Desktop SDL2 interactive frontend for Sovereign GenEmu (WO-006)"
 
 [dependencies]
 genemu-core = { path = "../../crates/genemu-core" }
-# sdl2 = "0.37"  # Uncomment in WO-006 when SDL2 dev headers are installed
+sdl2 = { version = "0.37", features = ["bundled", "static-link"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

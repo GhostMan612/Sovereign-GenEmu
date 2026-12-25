@@ -1,5 +1,7 @@
-//! Motorola 68000 24-bit memory bus (ROM, Work RAM, Z80 RAM, and mirrored YM7101 VDP ports).
+//! Motorola 68000 24-bit memory bus (ROM, Work RAM, Z80 RAM, I/O ports, and YM7101 VDP).
 
+use crate::input::ControllerPort;
+use crate::rom::Region;
 use crate::vdp::dma::DmaTrigger;
 use crate::vdp::Vdp;
 
@@ -11,6 +13,11 @@ pub struct MemoryBus {
     rom: Vec<u8>,
     work_ram: Vec<u8>,
     z80_ram: Vec<u8>,
+    pub region: Region,
+    pub ports: [ControllerPort; 2],
+    pub exp_data: u8,
+    pub exp_ctrl: u8,
+    pub io_serial: [u8; 9],
     pub vdp: Vdp,
 }
 
@@ -26,6 +33,11 @@ impl MemoryBus {
             rom: Vec::new(),
             work_ram: vec![0u8; WORK_RAM_BYTES],
             z80_ram: vec![0u8; Z80_RAM_BYTES],
+            region: Region::NtscU,
+            ports: [ControllerPort::default(); 2],
+            exp_data: 0x7F,
+            exp_ctrl: 0x00,
+            io_serial: [0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00],
             vdp: Vdp::new(),
         }
     }
@@ -42,6 +54,58 @@ impl MemoryBus {
     pub fn clear_ram(&mut self) {
         self.work_ram.fill(0);
         self.z80_ram.fill(0);
+        self.ports[0].reset();
+        self.ports[1].reset();
+        self.exp_data = 0x7F;
+        self.exp_ctrl = 0x00;
+        self.io_serial = [0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00];
+    }
+
+    #[inline]
+    pub fn version_register(&self) -> u8 {
+        match self.region {
+            Region::NtscJ => 0x20,
+            Region::NtscU => 0xA0,
+            Region::Pal => 0xE0,
+        }
+    }
+
+    fn read_io_byte(&self, addr24: u32) -> u8 {
+        match (addr24 & 0x1E) | 1 {
+            0x01 => self.version_register(),
+            0x03 => self.ports[0].read_data(),
+            0x05 => self.ports[1].read_data(),
+            0x07 => (self.exp_data & self.exp_ctrl) | (0x7F & !self.exp_ctrl),
+            0x09 => self.ports[0].ctrl,
+            0x0B => self.ports[1].ctrl,
+            0x0D => self.exp_ctrl,
+            odd @ 0x0F..=0x1F => {
+                let idx = ((odd - 0x0F) >> 1) as usize;
+                self.io_serial.get(idx).copied().unwrap_or(0xFF)
+            }
+            _ => 0xFF,
+        }
+    }
+
+    fn write_io_byte(&mut self, addr24: u32, value: u8) {
+        if (addr24 & 1) == 0 {
+            return;
+        }
+        match addr24 & 0x1F {
+            0x03 => self.ports[0].write_data(value),
+            0x05 => self.ports[1].write_data(value),
+            0x07 => self.exp_data = value,
+            0x09 => self.ports[0].write_ctrl(value),
+            0x0B => self.ports[1].write_ctrl(value),
+            0x0D => self.exp_ctrl = value,
+            odd @ 0x0F..=0x1F => {
+                let idx = ((odd - 0x0F) >> 1) as usize;
+                if let Some(slot) = self.io_serial.get_mut(idx) {
+                    *slot = value;
+                }
+            }
+            _ => {}
+        }
     }
 
     #[inline]
@@ -49,7 +113,6 @@ impl MemoryBus {
         (addr24 & 0xE7_00E0) == 0xC0_0000
     }
 
-    /// Side-effect-free 16-bit bus read used by 68k -> VDP DMA transfers.
     fn read_dma_u16(rom: &[u8], work_ram: &[u8], addr: u32) -> u16 {
         let addr24 = addr & 0x00FF_FFFF;
         match addr24 {
@@ -89,6 +152,7 @@ impl MemoryBus {
         match addr24 {
             0x00_0000..=0x3F_FFFF => self.rom.get(addr24 as usize).copied().unwrap_or(0xFF),
             0xA0_0000..=0xA0_1FFF => self.z80_ram[(addr24 & 0x1FFF) as usize],
+            0xA1_0000..=0xA1_001F => self.read_io_byte(addr24),
             0xE0_0000..=0xFF_FFFF => self.work_ram[(addr24 & 0xFFFF) as usize],
             _ => 0xFF,
         }
@@ -108,6 +172,7 @@ impl MemoryBus {
         }
         match addr24 {
             0xA0_0000..=0xA0_1FFF => self.z80_ram[(addr24 & 0x1FFF) as usize] = value,
+            0xA1_0000..=0xA1_001F => self.write_io_byte(addr24, value),
             0xE0_0000..=0xFF_FFFF => self.work_ram[(addr24 & 0xFFFF) as usize] = value,
             _ => {}
         }
