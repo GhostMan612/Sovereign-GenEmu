@@ -1,7 +1,10 @@
+[workspace]
+
 [package]
 name = "genemu-android-jni"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Android JNI bridge for Sovereign GenEmu (WO-010, 16 KB ELF aligned)"
 
 [lib]
@@ -9,4 +12,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 genemu-core = { path = "../../crates/genemu-core" }
-# jni = "0.21"  # Uncomment in WO-010 when building via cargo-ndk
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
