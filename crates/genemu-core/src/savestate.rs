@@ -5,7 +5,9 @@ use crate::audio::resampler::AudioResampler;
 use crate::audio::ym2612::{EgPhase, FmChannel, Operator, Ym2612};
 use crate::audio::z80::Z80;
 use crate::bus::{MAX_SRAM_BYTES, WORK_RAM_BYTES, Z80_RAM_BYTES};
-use crate::clock::MasterClock;
+use crate::clock::{
+    MasterClock, M68K_DIVIDER, NTSC_MCLK_HZ, PAL_MCLK_HZ, PSG_DIVIDER, YM2612_DIVIDER, Z80_DIVIDER,
+};
 use crate::cpu_m68k::M68k;
 use crate::input::{ControllerPort, PadType};
 use crate::rom::{crc32_ieee, Region};
@@ -53,6 +55,11 @@ impl SaveStateHeader {
             ));
         }
         let region = Region::from_byte(data[8])?;
+        if data[9..12] != [0, 0, 0] {
+            return Err(GenEmuError::InvalidSaveState(
+                "non-zero reserved header bytes",
+            ));
+        }
         let rom_crc32 = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
         if rom_crc32 != expected_rom_crc32 {
             return Err(GenEmuError::InvalidSaveState("ROM CRC32 mismatch"));
@@ -429,12 +436,26 @@ impl EmulatorSnapshot {
                 "invalid active frame geometry",
             ));
         }
+        let mclk_total = r.read_u64()?;
+        let m68k_rem = r.read_u32()?;
+        let z80_rem = r.read_u32()?;
+        let fm_rem = r.read_u32()?;
+        let psg_rem = r.read_u32()?;
+        if m68k_rem >= M68K_DIVIDER
+            || z80_rem >= Z80_DIVIDER
+            || fm_rem >= YM2612_DIVIDER
+            || psg_rem >= PSG_DIVIDER
+        {
+            return Err(GenEmuError::InvalidSaveState(
+                "master clock remainder out of range",
+            ));
+        }
         let clock = MasterClock {
-            mclk_total: r.read_u64()?,
-            m68k_rem: r.read_u32()?,
-            z80_rem: r.read_u32()?,
-            fm_rem: r.read_u32()?,
-            psg_rem: r.read_u32()?,
+            mclk_total,
+            m68k_rem,
+            z80_rem,
+            fm_rem,
+            psg_rem,
         };
 
         // 2. M68k
@@ -446,17 +467,30 @@ impl EmulatorSnapshot {
         for slot in &mut a {
             *slot = r.read_u32()?;
         }
+        let usp = r.read_u32()?;
+        let ssp = r.read_u32()?;
+        let pc = r.read_u32()?;
+        let sr = r.read_u16()?;
+        let pending_irq = r.read_u8()?;
+        let stopped = r.read_bool()?;
+        let genesis_tas_quirk = r.read_bool()?;
+        let cycles = r.read_u64()?;
+        if pending_irq > 7 {
+            return Err(GenEmuError::InvalidSaveState(
+                "M68k pending_irq out of range",
+            ));
+        }
         let cpu = M68k {
             d,
             a,
-            usp: r.read_u32()?,
-            ssp: r.read_u32()?,
-            pc: r.read_u32()?,
-            sr: r.read_u16()?,
-            pending_irq: r.read_u8()?,
-            stopped: r.read_bool()?,
-            genesis_tas_quirk: r.read_bool()?,
-            cycles: r.read_u64()?,
+            usp,
+            ssp,
+            pc,
+            sr,
+            pending_irq,
+            stopped,
+            genesis_tas_quirk,
+            cycles,
         };
 
         // 3. Bus / SRAM / SSF2
@@ -491,28 +525,50 @@ impl EmulatorSnapshot {
         for v in &mut vsram {
             *v = r.read_u16()?;
         }
+        let control_pending = r.read_bool()?;
+        let vdp_code = r.read_u8()?;
+        let vdp_addr = r.read_u16()?;
+        let dma_fill_pending = r.read_bool()?;
+        let dma_stall_m68k_cycles = r.read_u32()?;
+        let pal_mode = r.read_bool()?;
+        let in_vblank = r.read_bool()?;
+        let in_hblank = r.read_bool()?;
+        let odd_frame = r.read_bool()?;
+        let status_vint = r.read_bool()?;
+        let status_soverflow = r.read_bool()?;
+        let status_scollision = r.read_bool()?;
+        let vint_irq_pending = r.read_bool()?;
+        let hint_irq_pending = r.read_bool()?;
+        let hint_counter = r.read_u8()?;
+        let current_line = r.read_u16()?;
+        let current_h_counter = r.read_u8()?;
+        if vdp_code > 0x3F || current_line > 313 {
+            return Err(GenEmuError::InvalidSaveState(
+                "VDP state field out of range",
+            ));
+        }
         let vdp = Vdp {
             vram,
             cram,
             vsram,
             regs: vdp_regs,
-            control_pending: r.read_bool()?,
-            code: r.read_u8()?,
-            addr: r.read_u16()?,
-            dma_fill_pending: r.read_bool()?,
-            dma_stall_m68k_cycles: r.read_u32()?,
-            pal_mode: r.read_bool()?,
-            in_vblank: r.read_bool()?,
-            in_hblank: r.read_bool()?,
-            odd_frame: r.read_bool()?,
-            status_vint: r.read_bool()?,
-            status_soverflow: r.read_bool()?,
-            status_scollision: r.read_bool()?,
-            vint_irq_pending: r.read_bool()?,
-            hint_irq_pending: r.read_bool()?,
-            hint_counter: r.read_u8()?,
-            current_line: r.read_u16()?,
-            current_h_counter: r.read_u8()?,
+            control_pending,
+            code: vdp_code,
+            addr: vdp_addr,
+            dma_fill_pending,
+            dma_stall_m68k_cycles,
+            pal_mode,
+            in_vblank,
+            in_hblank,
+            odd_frame,
+            status_vint,
+            status_soverflow,
+            status_scollision,
+            vint_irq_pending,
+            hint_irq_pending,
+            hint_counter,
+            current_line,
+            current_h_counter,
         };
 
         // 5. Z80
@@ -548,6 +604,10 @@ impl EmulatorSnapshot {
             cycles: r.read_u64()?,
         };
 
+        if z80.im > 2 {
+            return Err(GenEmuError::InvalidSaveState("invalid Z80 interrupt mode"));
+        }
+
         // 6. PSG
         let mut tone_reg = [0u16; 3];
         for t in &mut tone_reg {
@@ -563,17 +623,28 @@ impl EmulatorSnapshot {
         }
         let mut vol = [0u8; 4];
         vol.copy_from_slice(r.read_slice(4)?);
+        let noise_ctrl = r.read_u8()?;
+        let noise_counter = r.read_u16()?;
+        let noise_polarity = r.read_bool()?;
+        let lfsr = r.read_u16()?;
+        let latched_chan = r.read_u8()?;
+        let latched_is_vol = r.read_bool()?;
+        if latched_chan >= 4 || vol.iter().any(|&v| v > 0x0F) {
+            return Err(GenEmuError::InvalidSaveState(
+                "PSG state field out of range",
+            ));
+        }
         let psg = Psg {
             tone_reg,
             tone_counter,
             tone_polarity,
             vol,
-            noise_ctrl: r.read_u8()?,
-            noise_counter: r.read_u16()?,
-            noise_polarity: r.read_bool()?,
-            lfsr: r.read_u16()?,
-            latched_chan: r.read_u8()?,
-            latched_is_vol: r.read_bool()?,
+            noise_ctrl,
+            noise_counter,
+            noise_polarity,
+            lfsr,
+            latched_chan,
+            latched_is_vol,
         };
 
         // 7. YM2612
@@ -582,25 +653,58 @@ impl EmulatorSnapshot {
         let mut channels = [FmChannel::new(); 6];
         for ch in &mut channels {
             for op in &mut ch.ops {
+                let dt1 = r.read_u8()?;
+                let mul = r.read_u8()?;
+                let tl = r.read_u8()?;
+                let rs = r.read_u8()?;
+                let ar = r.read_u8()?;
+                let am = r.read_bool()?;
+                let d1r = r.read_u8()?;
+                let d2r = r.read_u8()?;
+                let sl = r.read_u8()?;
+                let rr = r.read_u8()?;
+                let ssg_eg = r.read_u8()?;
+                let phase = r.read_u32()?;
+                let eg_phase = EgPhase::from_byte(r.read_u8()?)
+                    .ok_or(GenEmuError::InvalidSaveState("invalid YM2612 EG phase"))?;
+                let eg_level = r.read_u16()?;
+                let key_on = r.read_bool()?;
+                let ssg_invert = r.read_bool()?;
+                let prev_out = [r.read_i32()?, r.read_i32()?];
+                if dt1 > 7
+                    || mul > 15
+                    || tl > 127
+                    || rs > 3
+                    || ar > 31
+                    || d1r > 31
+                    || d2r > 31
+                    || sl > 15
+                    || rr > 15
+                    || ssg_eg > 15
+                    || eg_level > 0x03FF
+                {
+                    return Err(GenEmuError::InvalidSaveState(
+                        "YM2612 operator field out of range",
+                    ));
+                }
                 *op = Operator {
-                    dt1: r.read_u8()?,
-                    mul: r.read_u8()?,
-                    tl: r.read_u8()?,
-                    rs: r.read_u8()?,
-                    ar: r.read_u8()?,
-                    am: r.read_bool()?,
-                    d1r: r.read_u8()?,
-                    d2r: r.read_u8()?,
-                    sl: r.read_u8()?,
-                    rr: r.read_u8()?,
-                    ssg_eg: r.read_u8()?,
-                    phase: r.read_u32()?,
-                    eg_phase: EgPhase::from_byte(r.read_u8()?)
-                        .ok_or(GenEmuError::InvalidSaveState("invalid YM2612 EG phase"))?,
-                    eg_level: r.read_u16()?,
-                    key_on: r.read_bool()?,
-                    ssg_invert: r.read_bool()?,
-                    prev_out: [r.read_i32()?, r.read_i32()?],
+                    dt1,
+                    mul,
+                    tl,
+                    rs,
+                    ar,
+                    am,
+                    d1r,
+                    d2r,
+                    sl,
+                    rr,
+                    ssg_eg,
+                    phase,
+                    eg_phase,
+                    eg_level,
+                    key_on,
+                    ssg_invert,
+                    prev_out,
                 };
             }
             ch.fnum = r.read_u16()?;
@@ -612,16 +716,60 @@ impl EmulatorSnapshot {
             ch.pan_r = r.read_bool()?;
             ch.ams = r.read_u8()?;
             ch.fms = r.read_u8()?;
+            if ch.fnum > 0x07FF
+                || ch.block > 7
+                || ch.feedback > 7
+                || ch.algorithm > 7
+                || ch.ams > 3
+                || ch.fms > 7
+            {
+                return Err(GenEmuError::InvalidSaveState(
+                    "YM2612 channel field out of range",
+                ));
+            }
         }
         let ch3_mode = r.read_u8()?;
         let mut ch3_op_fnum = [0u16; 3];
         for f in &mut ch3_op_fnum {
             *f = r.read_u16()?;
+            if *f > 0x07FF {
+                return Err(GenEmuError::InvalidSaveState(
+                    "YM2612 ch3 fnum out of range",
+                ));
+            }
         }
         let mut ch3_op_block = [0u8; 3];
         ch3_op_block.copy_from_slice(r.read_slice(3)?);
+        if ch3_op_block.iter().any(|&b| b > 7) {
+            return Err(GenEmuError::InvalidSaveState(
+                "YM2612 ch3 block out of range",
+            ));
+        }
         let mut ch3_op_latch = [0u8; 3];
         ch3_op_latch.copy_from_slice(r.read_slice(3)?);
+        let dac_enabled = r.read_bool()?;
+        let dac_sample = r.read_u8()?;
+        let lfo_enabled = r.read_bool()?;
+        let lfo_rate = r.read_u8()?;
+        let lfo_counter = r.read_u32()?;
+        let lfo_step = r.read_u8()?;
+        let timer_a_period = r.read_u16()?;
+        let timer_a_counter = r.read_u16()?;
+        let timer_a_load = r.read_bool()?;
+        let timer_a_enable = r.read_bool()?;
+        let timer_b_period = r.read_u8()?;
+        let timer_b_counter = r.read_u8()?;
+        let timer_b_sub = r.read_u8()?;
+        let timer_b_load = r.read_bool()?;
+        let timer_b_enable = r.read_bool()?;
+        let status = r.read_u8()?;
+        let eg_prescaler = r.read_u8()?;
+        let eg_counter = r.read_u32()?;
+        if lfo_rate > 7 || lfo_step > 127 || eg_prescaler > 3 {
+            return Err(GenEmuError::InvalidSaveState(
+                "YM2612 global field out of range",
+            ));
+        }
         let ym2612 = Ym2612 {
             addr_latch,
             channels,
@@ -629,37 +777,60 @@ impl EmulatorSnapshot {
             ch3_op_fnum,
             ch3_op_block,
             ch3_op_latch,
-            dac_enabled: r.read_bool()?,
-            dac_sample: r.read_u8()?,
-            lfo_enabled: r.read_bool()?,
-            lfo_rate: r.read_u8()?,
-            lfo_counter: r.read_u32()?,
-            lfo_step: r.read_u8()?,
-            timer_a_period: r.read_u16()?,
-            timer_a_counter: r.read_u16()?,
-            timer_a_load: r.read_bool()?,
-            timer_a_enable: r.read_bool()?,
-            timer_b_period: r.read_u8()?,
-            timer_b_counter: r.read_u8()?,
-            timer_b_sub: r.read_u8()?,
-            timer_b_load: r.read_bool()?,
-            timer_b_enable: r.read_bool()?,
-            status: r.read_u8()?,
-            eg_prescaler: r.read_u8()?,
-            eg_counter: r.read_u32()?,
+            dac_enabled,
+            dac_sample,
+            lfo_enabled,
+            lfo_rate,
+            lfo_counter,
+            lfo_step,
+            timer_a_period,
+            timer_a_counter,
+            timer_a_load,
+            timer_a_enable,
+            timer_b_period,
+            timer_b_counter,
+            timer_b_sub,
+            timer_b_load,
+            timer_b_enable,
+            status,
+            eg_prescaler,
+            eg_counter,
         };
 
         // 8. Resampler
+        let sample_rate = r.read_u32()?;
+        let mclk_hz = r.read_u64()?;
+        let phase_num = r.read_u64()?;
+        let dc_prev_in_l = r.read_f32()?;
+        let dc_prev_out_l = r.read_f32()?;
+        let dc_prev_in_r = r.read_f32()?;
+        let dc_prev_out_r = r.read_f32()?;
+        let last_l = r.read_f32()?;
+        let last_r = r.read_f32()?;
+        if !(8_000..=192_000).contains(&sample_rate)
+            || (mclk_hz != NTSC_MCLK_HZ && mclk_hz != PAL_MCLK_HZ)
+            || phase_num >= mclk_hz
+            || !dc_prev_in_l.is_finite()
+            || !dc_prev_out_l.is_finite()
+            || !dc_prev_in_r.is_finite()
+            || !dc_prev_out_r.is_finite()
+            || !last_l.is_finite()
+            || !last_r.is_finite()
+        {
+            return Err(GenEmuError::InvalidSaveState(
+                "audio resampler state out of range",
+            ));
+        }
         let resampler = AudioResampler {
-            sample_rate: r.read_u32()?,
-            mclk_hz: r.read_u64()?,
-            phase_num: r.read_u64()?,
-            dc_prev_in_l: r.read_f32()?,
-            dc_prev_out_l: r.read_f32()?,
-            dc_prev_in_r: r.read_f32()?,
-            dc_prev_out_r: r.read_f32()?,
-            last_l: r.read_f32()?,
-            last_r: r.read_f32()?,
+            sample_rate,
+            mclk_hz,
+            phase_num,
+            dc_prev_in_l,
+            dc_prev_out_l,
+            dc_prev_in_r,
+            dc_prev_out_r,
+            last_l,
+            last_r,
         };
 
         // 9. Controller Ports

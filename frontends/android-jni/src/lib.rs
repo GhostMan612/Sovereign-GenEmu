@@ -9,6 +9,7 @@ use genemu_core::{GenEmu, DEFAULT_ACTIVE_HEIGHT, DEFAULT_ACTIVE_WIDTH, DEFAULT_S
 use jni::objects::{JByteArray, JByteBuffer, JClass, JShortArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 struct NativeHandle {
@@ -43,15 +44,30 @@ unsafe fn handle_mut<'a>(handle: jlong) -> Option<&'a mut NativeHandle> {
     }
 }
 
+fn sanitize_title(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| match c {
+            '|' | '\r' | '\n' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeCreate(
     _env: JNIEnv,
     _class: JClass,
     sample_rate: jint,
 ) -> jlong {
-    let rate = sample_rate.max(0) as u32;
-    let boxed = Box::new(NativeHandle::new(rate));
-    Box::into_raw(boxed) as jlong
+    catch_unwind(|| {
+        let rate = sample_rate.max(0) as u32;
+        let boxed = Box::new(NativeHandle::new(rate));
+        Box::into_raw(boxed) as jlong
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -60,11 +76,13 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeDestroy(
     _class: JClass,
     handle: jlong,
 ) {
-    if handle != 0 {
-        unsafe {
-            drop(Box::from_raw(handle as *mut NativeHandle));
+    let _ = catch_unwind(|| {
+        if handle != 0 {
+            unsafe {
+                drop(Box::from_raw(handle as *mut NativeHandle));
+            }
         }
-    }
+    });
 }
 
 #[no_mangle]
@@ -74,26 +92,27 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeLoadRom<'l
     handle: jlong,
     rom_bytes: JByteArray<'local>,
 ) -> jstring {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return ptr::null_mut();
-    };
-    let bytes = match env.convert_byte_array(&rom_bytes) {
-        Ok(b) if b.is_empty() => build_cleanroom_homebrew_rom(),
-        Ok(b) => b,
-        Err(_) => return ptr::null_mut(),
-    };
-    match state.emu.load_rom(&bytes) {
-        Ok(hdr) => {
-            let summary = format!(
-                "{}|{:?}|0x{:08X}",
-                hdr.overseas_title, hdr.region, hdr.crc32
-            );
-            env.new_string(summary)
-                .map(|s| s.into_raw())
-                .unwrap_or(ptr::null_mut())
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return ptr::null_mut();
+        };
+        let bytes = match env.convert_byte_array(&rom_bytes) {
+            Ok(b) if b.is_empty() => build_cleanroom_homebrew_rom(),
+            Ok(b) => b,
+            Err(_) => return ptr::null_mut(),
+        };
+        match state.emu.load_rom(&bytes) {
+            Ok(hdr) => {
+                let title = sanitize_title(&hdr.overseas_title);
+                let summary = format!("{title}|{:?}|0x{:08X}", hdr.region, hdr.crc32);
+                env.new_string(summary)
+                    .map(|s| s.into_raw())
+                    .unwrap_or(ptr::null_mut())
+            }
+            Err(_) => ptr::null_mut(),
         }
-        Err(_) => ptr::null_mut(),
-    }
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 #[no_mangle]
@@ -103,9 +122,11 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeReset(
     handle: jlong,
     hard: jboolean,
 ) {
-    if let Some(state) = unsafe { handle_mut(handle) } {
-        state.emu.reset(hard != JNI_FALSE);
-    }
+    let _ = catch_unwind(|| {
+        if let Some(state) = unsafe { handle_mut(handle) } {
+            state.emu.reset(hard != JNI_FALSE);
+        }
+    });
 }
 
 #[no_mangle]
@@ -116,11 +137,15 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeSetInput(
     port: jint,
     buttons: jint,
 ) {
-    if let Some(state) = unsafe { handle_mut(handle) } {
-        if port >= 0 {
-            state.emu.set_input(port as usize, (buttons & 0x0FFF) as u16);
+    let _ = catch_unwind(|| {
+        if let Some(state) = unsafe { handle_mut(handle) } {
+            if port >= 0 {
+                state
+                    .emu
+                    .set_input(port as usize, (buttons & 0x0FFF) as u16);
+            }
         }
-    }
+    });
 }
 
 #[no_mangle]
@@ -131,16 +156,18 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeSetPadType
     port: jint,
     six_button: jboolean,
 ) {
-    if let Some(state) = unsafe { handle_mut(handle) } {
-        if port >= 0 {
-            let pad_type = if six_button != JNI_FALSE {
-                PadType::SixButton
-            } else {
-                PadType::ThreeButton
-            };
-            state.emu.set_pad_type(port as usize, pad_type);
+    let _ = catch_unwind(|| {
+        if let Some(state) = unsafe { handle_mut(handle) } {
+            if port >= 0 {
+                let pad_type = if six_button != JNI_FALSE {
+                    PadType::SixButton
+                } else {
+                    PadType::ThreeButton
+                };
+                state.emu.set_pad_type(port as usize, pad_type);
+            }
         }
-    }
+    });
 }
 
 #[no_mangle]
@@ -151,34 +178,37 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeStepFrame<
     rgba_direct_buf: JByteBuffer<'local>,
     audio_out: JShortArray<'local>,
 ) -> jint {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return 0;
-    };
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return 0;
+        };
 
-    let geom = state.emu.step_frame();
-    state.active_width = geom.width;
-    state.active_height = geom.height;
+        let geom = state.emu.step_frame();
+        state.active_width = geom.width;
+        state.active_height = geom.height;
 
-    let fb = state.emu.framebuffer_rgba();
-    if let (Ok(ptr), Ok(cap)) = (
-        env.get_direct_buffer_address(&rgba_direct_buf),
-        env.get_direct_buffer_capacity(&rgba_direct_buf),
-    ) {
-        let copy_len = fb.len().min(cap);
-        unsafe {
-            ptr::copy_nonoverlapping(fb.as_ptr(), ptr, copy_len);
+        let fb = state.emu.framebuffer_rgba();
+        if let (Ok(ptr), Ok(cap)) = (
+            env.get_direct_buffer_address(&rgba_direct_buf),
+            env.get_direct_buffer_capacity(&rgba_direct_buf),
+        ) {
+            let copy_len = fb.len().min(cap);
+            unsafe {
+                ptr::copy_nonoverlapping(fb.as_ptr(), ptr, copy_len);
+            }
         }
-    }
 
-    let drained = state.emu.drain_audio_i16(&mut state.audio_scratch);
-    if drained > 0 {
-        let out_len = env.get_array_length(&audio_out).unwrap_or(0).max(0) as usize;
-        let to_copy = drained.min(out_len);
-        let _ = env.set_short_array_region(&audio_out, 0, &state.audio_scratch[..to_copy]);
-        to_copy as jint
-    } else {
-        0
-    }
+        let drained = state.emu.drain_audio_i16(&mut state.audio_scratch);
+        if drained > 0 {
+            let out_len = env.get_array_length(&audio_out).unwrap_or(0).max(0) as usize;
+            let to_copy = drained.min(out_len);
+            let _ = env.set_short_array_region(&audio_out, 0, &state.audio_scratch[..to_copy]);
+            to_copy as jint
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -187,9 +217,12 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeActiveWidt
     _class: JClass,
     handle: jlong,
 ) -> jint {
-    unsafe { handle_mut(handle) }
-        .map(|s| s.active_width as jint)
-        .unwrap_or(DEFAULT_ACTIVE_WIDTH as jint)
+    catch_unwind(|| {
+        unsafe { handle_mut(handle) }
+            .map(|s| s.active_width as jint)
+            .unwrap_or(DEFAULT_ACTIVE_WIDTH as jint)
+    })
+    .unwrap_or(DEFAULT_ACTIVE_WIDTH as jint)
 }
 
 #[no_mangle]
@@ -198,9 +231,12 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeActiveHeig
     _class: JClass,
     handle: jlong,
 ) -> jint {
-    unsafe { handle_mut(handle) }
-        .map(|s| s.active_height as jint)
-        .unwrap_or(DEFAULT_ACTIVE_HEIGHT as jint)
+    catch_unwind(|| {
+        unsafe { handle_mut(handle) }
+            .map(|s| s.active_height as jint)
+            .unwrap_or(DEFAULT_ACTIVE_HEIGHT as jint)
+    })
+    .unwrap_or(DEFAULT_ACTIVE_HEIGHT as jint)
 }
 
 #[no_mangle]
@@ -209,9 +245,12 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeFramebuffe
     _class: JClass,
     handle: jlong,
 ) -> jint {
-    unsafe { handle_mut(handle) }
-        .map(|s| s.emu.framebuffer_crc32() as jint)
-        .unwrap_or(0)
+    catch_unwind(|| {
+        unsafe { handle_mut(handle) }
+            .map(|s| s.emu.framebuffer_crc32() as jint)
+            .unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -220,16 +259,19 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeSaveState<
     _class: JClass<'local>,
     handle: jlong,
 ) -> jbyteArray {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return ptr::null_mut();
-    };
-    match state.emu.save_state() {
-        Ok(bytes) => env
-            .byte_array_from_slice(&bytes)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut()),
-        Err(_) => ptr::null_mut(),
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return ptr::null_mut();
+        };
+        match state.emu.save_state() {
+            Ok(bytes) => env
+                .byte_array_from_slice(&bytes)
+                .map(|a| a.into_raw())
+                .unwrap_or(ptr::null_mut()),
+            Err(_) => ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 #[no_mangle]
@@ -239,17 +281,20 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeLoadState<
     handle: jlong,
     data: JByteArray<'local>,
 ) -> jboolean {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return JNI_FALSE;
-    };
-    let Ok(bytes) = env.convert_byte_array(&data) else {
-        return JNI_FALSE;
-    };
-    if state.emu.load_state(&bytes).is_ok() {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return JNI_FALSE;
+        };
+        let Ok(bytes) = env.convert_byte_array(&data) else {
+            return JNI_FALSE;
+        };
+        if state.emu.load_state(&bytes).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[no_mangle]
@@ -259,12 +304,14 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeLoadSram<'
     handle: jlong,
     data: JByteArray<'local>,
 ) {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return;
-    };
-    if let Ok(bytes) = env.convert_byte_array(&data) {
-        state.emu.load_sram(&bytes);
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return;
+        };
+        if let Ok(bytes) = env.convert_byte_array(&data) {
+            state.emu.load_sram(&bytes);
+        }
+    }));
 }
 
 #[no_mangle]
@@ -273,14 +320,17 @@ pub extern "system" fn Java_com_sovereign_genemu_NativeEmulator_nativeTakeDirtyS
     _class: JClass<'local>,
     handle: jlong,
 ) -> jbyteArray {
-    let Some(state) = (unsafe { handle_mut(handle) }) else {
-        return ptr::null_mut();
-    };
-    match state.emu.take_sram_if_dirty() {
-        Some(bytes) => env
-            .byte_array_from_slice(&bytes)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut()),
-        None => ptr::null_mut(),
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(state) = (unsafe { handle_mut(handle) }) else {
+            return ptr::null_mut();
+        };
+        match state.emu.take_sram_if_dirty() {
+            Some(bytes) => env
+                .byte_array_from_slice(&bytes)
+                .map(|a| a.into_raw())
+                .unwrap_or(ptr::null_mut()),
+            None => ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(ptr::null_mut())
 }

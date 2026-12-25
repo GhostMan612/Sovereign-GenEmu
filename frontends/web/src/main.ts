@@ -1,4 +1,8 @@
 import init, { WasmGenEmu, wasm_memory } from './pkg/genemu_wasm.js';
+import appIconUrl from '../../../assets/icons/genemu_icon.png';
+import dpadSvgUrl from '../../../assets/controls/dpad_8way.svg';
+import buttonsSvgUrl from '../../../assets/controls/buttons_abcxyz.svg';
+import stateSaveWavUrl from '../../../assets/sfx/state_save.wav';
 
 // Genesis 6-button bitmask (matches manifests/emulator_contract.json)
 const BTN_UP = 0x0001;
@@ -19,6 +23,8 @@ const DB_VERSION = 1;
 const STORE_SRAM = 'sram';
 const STORE_STATES = 'savestates';
 const NTSC_FRAME_MS = 1000 / 59.922743;
+const PAL_FRAME_MS = 1000 / 50.0;
+const CRC_HEX_RE = /^0x[0-9A-Fa-f]{8}$/;
 
 const KEY_BINDINGS: Record<string, number> = {
   ArrowUp: BTN_UP,
@@ -101,6 +107,16 @@ async function main(): Promise<void> {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('2D canvas context unavailable');
 
+  // Wire clean-room master assets from manifests/assets_manifest.json
+  const favicon = document.createElement('link');
+  favicon.rel = 'icon';
+  favicon.type = 'image/png';
+  favicon.href = appIconUrl;
+  document.head.appendChild(favicon);
+  (document.getElementById('brand-icon') as HTMLImageElement).src = appIconUrl;
+  (document.getElementById('legend-dpad') as HTMLImageElement).src = dpadSvgUrl;
+  (document.getElementById('legend-buttons') as HTMLImageElement).src = buttonsSvgUrl;
+
   const statusEl = document.getElementById('status') as HTMLElement;
   const romInput = document.getElementById('rom-input') as HTMLInputElement;
   const emptyOverlay = document.getElementById('empty-overlay') as HTMLElement;
@@ -120,12 +136,15 @@ async function main(): Promise<void> {
 
   let audioCtx: AudioContext | null = null;
   let workletNode: AudioWorkletNode | null = null;
-  let emu = new WasmGenEmu(44100);
+  let saveChimeBuffer: AudioBuffer | null = null;
+  let emuSampleRate = 44100;
+  let emu = new WasmGenEmu(emuSampleRate);
   emu.set_pad_type(0, true);
 
   let romLoaded = false;
   let romTitle = '';
   let romCrc = 'demo';
+  let framePeriodMs = NTSC_FRAME_MS;
   let keyMask = 0;
   let crtEnabled = false;
   let pausedByVisibility = false;
@@ -137,6 +156,12 @@ async function main(): Promise<void> {
   let cachedAudioPtr = 0;
   let fbView: Uint8ClampedArray<ArrayBuffer> | null = null;
   let audioView: Int16Array<ArrayBuffer> | null = null;
+
+  function invalidateViews(): void {
+    cachedBuffer = null;
+    fbView = null;
+    audioView = null;
+  }
 
   function ensureZeroCopyViews(): {
     fb: Uint8ClampedArray<ArrayBuffer>;
@@ -168,6 +193,14 @@ async function main(): Promise<void> {
   async function ensureAudioUnlocked(): Promise<void> {
     if (!audioCtx) {
       audioCtx = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' });
+      const actualRate = Math.round(audioCtx.sampleRate);
+      if (!romLoaded && actualRate > 0 && actualRate !== emuSampleRate) {
+        emu.free();
+        emuSampleRate = actualRate;
+        emu = new WasmGenEmu(emuSampleRate);
+        emu.set_pad_type(0, true);
+        invalidateViews();
+      }
       try {
         await audioCtx.audioWorklet.addModule('./audio-worklet.js');
         workletNode = new AudioWorkletNode(audioCtx, 'genemu-audio-processor', {
@@ -179,10 +212,27 @@ async function main(): Promise<void> {
       } catch {
         workletNode = null;
       }
+      // Decode local bundled save-state confirmation chime (100% static asset)
+      try {
+        const resp = await fetch(stateSaveWavUrl);
+        if (resp.ok) {
+          saveChimeBuffer = await audioCtx.decodeAudioData(await resp.arrayBuffer());
+        }
+      } catch {
+        saveChimeBuffer = null;
+      }
     }
     if (audioCtx.state === 'suspended' && !pausedByVisibility) {
       await audioCtx.resume().catch(() => undefined);
     }
+  }
+
+  function playSaveChime(): void {
+    if (!audioCtx || !saveChimeBuffer || audioCtx.state !== 'running') return;
+    const src = audioCtx.createBufferSource();
+    src.buffer = saveChimeBuffer;
+    src.connect(audioCtx.destination);
+    src.start();
   }
 
   async function flushDirtySram(): Promise<void> {
@@ -195,11 +245,14 @@ async function main(): Promise<void> {
 
   function applyRomSummary(summary: string): void {
     const parts = summary.split('|');
+    const rawCrc = (parts[parts.length - 1] ?? '').trim();
+    const region = (parts[parts.length - 2] ?? 'NtscU').trim();
     romTitle = (parts[0] || 'Genesis ROM').trim();
-    romCrc = (parts[2] || 'demo').trim();
+    romCrc = CRC_HEX_RE.test(rawCrc) ? rawCrc : 'demo';
+    framePeriodMs = region.toLowerCase() === 'pal' ? PAL_FRAME_MS : NTSC_FRAME_MS;
     romLoaded = true;
     emptyOverlay.classList.add('hidden');
-    statusEl.textContent = `${romTitle} · ${parts[1] ?? ''} · ${romCrc}`;
+    statusEl.textContent = `${romTitle} · ${region} · ${romCrc}`;
   }
 
   async function loadRomBytes(bytes: Uint8Array | null): Promise<void> {
@@ -208,6 +261,7 @@ async function main(): Promise<void> {
     try {
       const summary = bytes ? emu.load_rom(bytes) : emu.load_demo_rom();
       applyRomSummary(summary);
+      invalidateViews();
       const savedSram = await idbGet(STORE_SRAM, romCrc).catch(() => null);
       if (savedSram) emu.load_sram(savedSram);
       workletNode?.port.postMessage({ type: 'clear' });
@@ -221,6 +275,7 @@ async function main(): Promise<void> {
     try {
       const bytes = emu.save_state();
       await idbPut(STORE_STATES, romCrc, bytes);
+      playSaveChime();
       statusEl.textContent = `${romTitle} · State saved (${bytes.length} B)`;
     } catch (err) {
       statusEl.textContent = `Save failed: ${String(err)}`;
@@ -305,10 +360,15 @@ async function main(): Promise<void> {
     }
   });
 
-  // Pause emulation, flush SRAM, and mute audio cleanly on tab hide
+  window.addEventListener('blur', () => {
+    keyMask = 0;
+  });
+
+  // Pause emulation, clear keys, flush SRAM, and mute audio cleanly on tab hide
   document.addEventListener('visibilitychange', () => {
     pausedByVisibility = document.hidden;
     if (document.hidden) {
+      keyMask = 0;
       void flushDirtySram();
       workletNode?.port.postMessage({ type: 'clear' });
       if (audioCtx && audioCtx.state === 'running') {
@@ -349,11 +409,11 @@ async function main(): Promise<void> {
 
     if (!romLoaded || pausedByVisibility) return;
 
-    accumMs += dt;
+    accumMs = Math.min(accumMs + dt, framePeriodMs * 2);
     let stepped = false;
     let guard = 0;
-    while (accumMs >= NTSC_FRAME_MS && guard < 2) {
-      accumMs -= NTSC_FRAME_MS;
+    while (accumMs >= framePeriodMs && guard < 2) {
+      accumMs -= framePeriodMs;
       guard++;
 
       emu.set_input(0, (keyMask | pollGamepadMask()) & 0x0fff);

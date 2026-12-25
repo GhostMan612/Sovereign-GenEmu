@@ -4,8 +4,10 @@ import android.content.Context
 import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import java.io.ByteArrayOutputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -139,6 +141,11 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val isGamepadAxis = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        if (!isGamepadAxis || event.action != MotionEvent.ACTION_MOVE) {
+            return super.onGenericMotionEvent(event)
+        }
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)
@@ -151,12 +158,29 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         return true
     }
 
-    private fun loadRomFromSafUri(uri: Uri) {
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    private fun readBoundedRomBytes(uri: Uri): ByteArray? {
+        val maxBytes = 10 * 1024 * 1024 // Matches genemu_core::rom::MAX_ROM_BYTES
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return@use null
+                    out.write(chunk, 0, read)
+                }
+                out.toByteArray()
+            }
         }.getOrNull()
+    }
+
+    private fun loadRomFromSafUri(uri: Uri) {
+        val bytes = readBoundedRomBytes(uri)
         if (bytes == null) {
-            statusMessage = "Unable to read selected ROM via SAF"
+            statusMessage = "Unable to read ROM (or file exceeds 10 MB limit)"
             return
         }
         val summary = engine.loadRom(bytes)
@@ -245,12 +269,12 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                     ) {
                         Text(
                             text = if (liveFps > 0.0) {
-                                String.format(Locale.ROOT, "%s  •  %.1f fps", loadedTitle, liveFps)
+                                String.format(Locale.ROOT, "%s  •  %.1f fps  •  %s", loadedTitle, liveFps, statusMessage)
                             } else {
-                                loadedTitle ?: ""
+                                "${loadedTitle ?: ""}  •  $statusMessage"
                             },
                             color = Color(0xFFE2E8F0),
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0x990B101A))
@@ -272,8 +296,12 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xDD141C2B))
                                 .padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            Button(onClick = {
+                                showSettings = false
+                                openRomLauncher.launch(arrayOf("*/*"))
+                            }) { Text("ROM", fontSize = 11.sp) }
                             Button(onClick = {
                                 statusMessage = if (engine.quickSave()) "State saved" else "Save failed"
                             }) { Text("Save", fontSize = 11.sp) }

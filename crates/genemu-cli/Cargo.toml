@@ -3,6 +3,7 @@ name = "genemu-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "Headless CLI runner and CI verification gate for Sovereign GenEmu"
 
 [dependencies]

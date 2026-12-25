@@ -15,7 +15,8 @@ class NativeEmulator(sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ) : AutoCloseable
         val raw = nativeLoadRom(handle, romBytes) ?: return null
         val parts = raw.split('|')
         if (parts.size < 3) return null
-        RomSummary(title = parts[0], region = parts[1], crc32Hex = parts[2])
+        val safeCrc = parts[2].trim().takeIf { CRC_HEX_PATTERN.matches(it) } ?: "0x00000000"
+        RomSummary(title = parts[0], region = parts[1], crc32Hex = safeCrc)
     }
 
     fun loadCleanRoomDemo(): RomSummary? = loadRom(ByteArray(0))
@@ -77,24 +78,25 @@ class NativeEmulator(sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ) : AutoCloseable
         const val DEFAULT_SAMPLE_RATE_HZ = 44_100
         const val MAX_FRAME_WIDTH = 320
         const val MAX_FRAME_HEIGHT = 240
+        private val CRC_HEX_PATTERN = Regex("^0x[0-9A-Fa-f]{8}$")
 
         init {
             System.loadLibrary("genemu_android_jni")
         }
 
-        @JvmStatic external fun nativeCreate(sampleRate: Int): Long
-        @JvmStatic external fun nativeDestroy(handle: Long)
-        @JvmStatic external fun nativeLoadRom(handle: Long, romBytes: ByteArray): String?
-        @JvmStatic external fun nativeReset(handle: Long, hard: Boolean)
-        @JvmStatic external fun nativeSetInput(handle: Long, port: Int, buttons: Int)
-        @JvmStatic external fun nativeSetPadType(handle: Long, port: Int, sixButton: Boolean)
-        @JvmStatic external fun nativeStepFrame(handle: Long, rgbaDirectBuf: ByteBuffer, audioOut: ShortArray): Int
-        @JvmStatic external fun nativeActiveWidth(handle: Long): Int
-        @JvmStatic external fun nativeActiveHeight(handle: Long): Int
-        @JvmStatic external fun nativeFramebufferCrc32(handle: Long): Int
-        @JvmStatic external fun nativeSaveState(handle: Long): ByteArray?
-        @JvmStatic external fun nativeLoadState(handle: Long, data: ByteArray): Boolean
-        @JvmStatic external fun nativeLoadSram(handle: Long, data: ByteArray)
-        @JvmStatic external fun nativeTakeDirtySram(handle: Long): ByteArray?
+        @JvmStatic private external fun nativeCreate(sampleRate: Int): Long
+        @JvmStatic private external fun nativeDestroy(handle: Long)
+        @JvmStatic private external fun nativeLoadRom(handle: Long, romBytes: ByteArray): String?
+        @JvmStatic private external fun nativeReset(handle: Long, hard: Boolean)
+        @JvmStatic private external fun nativeSetInput(handle: Long, port: Int, buttons: Int)
+        @JvmStatic private external fun nativeSetPadType(handle: Long, port: Int, sixButton: Boolean)
+        @JvmStatic private external fun nativeStepFrame(handle: Long, rgbaDirectBuf: ByteBuffer, audioOut: ShortArray): Int
+        @JvmStatic private external fun nativeActiveWidth(handle: Long): Int
+        @JvmStatic private external fun nativeActiveHeight(handle: Long): Int
+        @JvmStatic private external fun nativeFramebufferCrc32(handle: Long): Int
+        @JvmStatic private external fun nativeSaveState(handle: Long): ByteArray?
+        @JvmStatic private external fun nativeLoadState(handle: Long, data: ByteArray): Boolean
+        @JvmStatic private external fun nativeLoadSram(handle: Long, data: ByteArray)
+        @JvmStatic private external fun nativeTakeDirtySram(handle: Long): ByteArray?
     }
 }

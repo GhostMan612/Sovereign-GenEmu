@@ -24,9 +24,19 @@ pub struct WasmGenEmu {
 impl WasmGenEmu {
     fn load_rom_internal(&mut self, bytes: &[u8]) -> Result<String, String> {
         let hdr = self.inner.load_rom(bytes).map_err(|e| e.to_string())?;
+        let clean_title: String = hdr
+            .overseas_title
+            .chars()
+            .map(|c| match c {
+                '|' | '\r' | '\n' => ' ',
+                _ => c,
+            })
+            .collect();
         Ok(format!(
             "{}|{:?}|0x{:08X}",
-            hdr.overseas_title, hdr.region, hdr.crc32
+            clean_title.trim(),
+            hdr.region,
+            hdr.crc32
         ))
     }
 

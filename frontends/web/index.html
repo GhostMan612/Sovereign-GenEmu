@@ -44,9 +44,27 @@
       }
       .brand {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         gap: 10px;
         min-width: 0;
+      }
+      #brand-icon {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        flex: 0 0 auto;
+      }
+      .controls-legend {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        margin-top: 4px;
+        opacity: 0.85;
+      }
+      .controls-legend img {
+        height: 44px;
+        width: auto;
       }
       .brand h1 {
         margin: 0;
@@ -186,12 +204,13 @@
     <div class="shell">
       <header>
         <div class="brand">
+          <img id="brand-icon" alt="Sovereign GenEmu icon" />
           <h1>Sovereign GenEmu</h1>
           <span id="status">100% client-side offline WASM core</span>
         </div>
         <div class="actions">
           <label class="file-btn primary" for="rom-input">Open Local ROM</label>
-          <input id="rom-input" type="file" accept=".md,.gen,.bin,.sg,.smd" />
+          <input id="rom-input" type="file" accept=".md,.gen,.bin,.sg" />
           <button id="menu-toggle" type="button">Menu</button>
         </div>
       </header>
@@ -214,6 +233,10 @@
             <div class="row">
               <label class="file-btn primary" for="rom-input">Choose ROM File</label>
               <button id="btn-demo-hero" type="button">Run Clean-Room Demo</button>
+            </div>
+            <div class="controls-legend">
+              <img id="legend-dpad" alt="8-way D-Pad" />
+              <img id="legend-buttons" alt="6-button Genesis layout" />
             </div>
             <p>Controls: Arrows = D-Pad · Z/X/C = A/B/C · A/S/D = X/Y/Z · Enter = Start · Gamepad supported</p>
           </div>
