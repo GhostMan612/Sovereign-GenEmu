@@ -25,7 +25,7 @@
     },
     {
       "id": "G4_VDP_GOLDEN_CRC",
-      "runner": "genemu-cli --headless 120",
+      "runner": "genemu-cli --headless 120 --demo",
       "required_from": "WO-005"
     },
     {

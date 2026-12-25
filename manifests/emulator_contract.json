@@ -48,7 +48,8 @@
       "id": "android",
       "abi": "jni-cdylib",
       "abis": [
-        "arm64-v8a"
+        "arm64-v8a",
+        "x86_64"
       ],
       "elf_page_alignment_bytes": 16384,
       "frontend": "Kotlin + Jetpack Compose"

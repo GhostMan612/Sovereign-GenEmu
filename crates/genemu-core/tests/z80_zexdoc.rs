@@ -201,6 +201,32 @@ fn zexdoc_stack_call_ret_exx_ex_sp_hl_djnz_and_lddr_cpdr() {
     assert_eq!(&bus.ram[0x2100..0x2103], &[0xAA, 0xBB, 0xCC]);
     assert_eq!(z80.b_alt, 0x12);
     assert_eq!(z80.c_alt, 0x34);
+
+    // Also verify CPDR (0xED 0xB9): search backwards through 0x2102..=0x2100 for 0xBB
+    let mut cpdr_bus = FlatZ80Bus::new(&[
+        0xED, 0xB9, // CPDR
+        0x76, // HALT
+    ]);
+    cpdr_bus.ram[0x2100..0x2103].copy_from_slice(&[0xAA, 0xBB, 0xCC]);
+    let mut z2 = Z80::new();
+    z2.reset();
+    z2.a = 0xBB;
+    z2.set_hl(0x2102);
+    z2.set_bc(3);
+    for _ in 0..8 {
+        if z2.halted {
+            break;
+        }
+        z2.step(&mut cpdr_bus);
+    }
+    assert!(z2.halted);
+    assert_ne!(z2.f & F_Z, 0, "CPDR must set Z when target byte matches");
+    assert_eq!(
+        z2.hl(),
+        0x2100,
+        "CPDR stops after matching 0x2101 and decrementing HL to 0x2100"
+    );
+    assert_eq!(z2.bc(), 1, "CPDR decremented BC twice (3 -> 2 -> 1)");
 }
 
 #[test]

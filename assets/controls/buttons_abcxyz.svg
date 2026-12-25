@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 128" width="192" height="128">
+  <g fill="#0F172A" fill-opacity="0.82" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="2">
+    <circle cx="34" cy="36" r="24"/>
+    <circle cx="96" cy="36" r="24"/>
+    <circle cx="158" cy="36" r="24"/>
+    <circle cx="34" cy="92" r="24"/>
+    <circle cx="96" cy="92" r="24"/>
+    <circle cx="158" cy="92" r="24"/>
+  </g>
+  <g fill="#E2E8F0" font-family="system-ui, sans-serif" font-size="18" font-weight="700" text-anchor="middle" dominant-baseline="central">
+    <text x="34" y="36">X</text>
+    <text x="96" y="36">Y</text>
+    <text x="158" y="36">Z</text>
+    <text x="34" y="92">A</text>
+    <text x="96" y="92">B</text>
+    <text x="158" y="92">C</text>
+  </g>
+</svg>

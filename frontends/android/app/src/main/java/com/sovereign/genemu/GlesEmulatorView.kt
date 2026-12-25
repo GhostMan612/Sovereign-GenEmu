@@ -33,6 +33,7 @@ class EmulatorEngine(
     private val audioScratch = ShortArray(4096)
 
     @Volatile private var currentRomCrc = "demo"
+    @Volatile private var isPalRegion = false
     @Volatile private var romLoaded = false
     @Volatile private var running = false
     @Volatile private var touchMask = 0
@@ -41,7 +42,7 @@ class EmulatorEngine(
 
     private var workerThread: Thread? = null
     private var glView: GLSurfaceView? = null
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrack: AudioTrack? = null
 
     fun attachGlView(view: GLSurfaceView) {
         glView = view
@@ -52,7 +53,8 @@ class EmulatorEngine(
         pause()
         val summary = if (bytes.isEmpty()) native.loadCleanRoomDemo() else native.loadRom(bytes)
         if (summary != null) {
-            currentRomCrc = summary.crc32Hex
+            currentRomCrc = sanitizeCrcFilename(summary.crc32Hex)
+            isPalRegion = summary.region.equals("Pal", ignoreCase = true)
             romLoaded = true
             val sram = AtomicStorage.readOrNull(sramFile())
             if (sram != null) native.loadSram(sram)
@@ -98,10 +100,11 @@ class EmulatorEngine(
 
     fun pause() {
         running = false
-        workerThread?.let { t ->
-            runCatching { t.join(500) }
-        }
+        val worker = workerThread
         workerThread = null
+        worker?.let { t ->
+            runCatching { t.join(2000) }
+        }
         glView?.onPause()
         stopAudioTrack()
         flushDirtySram()
@@ -110,6 +113,11 @@ class EmulatorEngine(
     fun destroy() {
         pause()
         native.close()
+    }
+
+    private fun sanitizeCrcFilename(raw: String): String {
+        val clean = raw.trim()
+        return if (Regex("^0x[0-9A-Fa-f]{8}$").matches(clean)) clean else "demo"
     }
 
     private fun sramFile(): File = File(filesDir, "sram_$currentRomCrc.srm")
@@ -161,7 +169,7 @@ class EmulatorEngine(
     }
 
     private fun runLoop() {
-        val framePeriodNs = 16_688_155L // ~59.9227 Hz NTSC Genesis timing
+        val framePeriodNs = if (isPalRegion) 20_000_000L else 16_688_155L // 50 Hz PAL / 59.9227 Hz NTSC
         var nextFrameDeadline = System.nanoTime()
         var windowStartNs = nextFrameDeadline
         var windowFrames = 0
@@ -252,7 +260,10 @@ class EmulatorEngine(
     }
 }
 
-class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Renderer {
+class GlesFrameRenderer(
+    private val engine: EmulatorEngine,
+    private val fragmentShaderSource: String = FRAGMENT_SHADER_FALLBACK,
+) : GLSurfaceView.Renderer {
     private var program = 0
     private var textureId = 0
     private var surfaceW = 320
@@ -260,6 +271,7 @@ class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Rend
     private var texW = 0
     private var texH = 0
     private var uScanlinesLoc = -1
+    private var uActiveHeightLoc = -1
     private var aPosLoc = -1
     private var aUvLoc = -1
 
@@ -282,12 +294,15 @@ class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Rend
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0.03f, 0.04f, 0.06f, 1.0f)
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentShaderSource)
         program = GLES30.glCreateProgram()
         GLES30.glAttachShader(program, vs)
         GLES30.glAttachShader(program, fs)
         GLES30.glLinkProgram(program)
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
         uScanlinesLoc = GLES30.glGetUniformLocation(program, "uScanlines")
+        uActiveHeightLoc = GLES30.glGetUniformLocation(program, "uActiveHeight")
         aPosLoc = GLES30.glGetAttribLocation(program, "aPos")
         aUvLoc = GLES30.glGetAttribLocation(program, "aUv")
         texW = 0
@@ -347,6 +362,9 @@ class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Rend
                 )
             }
             GLES30.glUniform1f(uScanlinesLoc, if (crt) 1.0f else 0.0f)
+            if (uActiveHeightLoc >= 0) {
+                GLES30.glUniform1f(uActiveHeightLoc, h.toFloat())
+            }
         }
 
         quadVerts.position(0)
@@ -378,16 +396,18 @@ class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Rend
             }
         """
 
-        private const val FRAGMENT_SHADER = """#version 300 es
+        private const val FRAGMENT_SHADER_FALLBACK = """#version 300 es
             precision mediump float;
             uniform sampler2D uTex;
             uniform float uScanlines;
+            uniform float uActiveHeight;
             in vec2 vUv;
             out vec4 fragColor;
             void main() {
                 vec4 c = texture(uTex, vUv);
                 if (uScanlines > 0.5) {
-                    float line = sin(vUv.y * 224.0 * 3.14159265);
+                    float rows = max(uActiveHeight, 224.0);
+                    float line = sin(vUv.y * rows * 3.14159265);
                     float dim = mix(0.88, 1.0, line * line);
                     c.rgb *= dim;
                 }
@@ -398,9 +418,15 @@ class GlesFrameRenderer(private val engine: EmulatorEngine) : GLSurfaceView.Rend
 }
 
 fun createEmulatorGlView(context: Context, engine: EmulatorEngine): GLSurfaceView {
+    // Load clean-room master shader from manifests/assets_manifest.json with inline fallback.
+    val shaderSrc = runCatching {
+        context.assets.open("shaders/crt_subtle.glsl").bufferedReader().use { it.readText() }
+    }.getOrNull()
     return GLSurfaceView(context).apply {
         setEGLContextClientVersion(3)
-        setRenderer(GlesFrameRenderer(engine))
+        setRenderer(
+            if (shaderSrc != null) GlesFrameRenderer(engine, shaderSrc) else GlesFrameRenderer(engine)
+        )
         renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         engine.attachGlView(this)
     }

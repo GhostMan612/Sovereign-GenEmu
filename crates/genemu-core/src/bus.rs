@@ -93,10 +93,12 @@ impl MemoryBus {
         self.sram_dirty = false;
         self.ssf2_banks = [0, 1, 2, 3, 4, 5, 6, 7];
 
-        if hdr.sram_enabled && hdr.sram_end >= hdr.sram_start && hdr.sram_start >= 0x20_0000 {
-            self.sram_start = hdr.sram_start & 0x00FF_FFFF;
-            self.sram_end = hdr.sram_end & 0x00FF_FFFF;
-            let span = (self.sram_end - self.sram_start + 1) as usize;
+        let start24 = hdr.sram_start & 0x00FF_FFFF;
+        let end24 = hdr.sram_end & 0x00FF_FFFF;
+        if hdr.sram_enabled && end24 >= start24 && start24 >= 0x20_0000 {
+            self.sram_start = start24;
+            self.sram_end = end24;
+            let span = (end24 - start24).saturating_add(1) as usize;
             let alloc = match hdr.sram_mode {
                 SramMode::Word16 => span,
                 SramMode::EvenOnly | SramMode::OddOnly => span.div_ceil(2),
@@ -104,6 +106,7 @@ impl MemoryBus {
             .clamp(1, MAX_SRAM_BYTES);
             self.sram = vec![0u8; alloc];
         } else {
+            self.sram_enabled = false;
             self.sram_start = 0x20_0000;
             self.sram_end = 0x20_FFFF;
             self.sram.clear();

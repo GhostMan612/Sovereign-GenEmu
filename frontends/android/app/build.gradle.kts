@@ -39,6 +39,13 @@ android {
         compose = true
     }
 
+    sourceSets {
+        getByName("main") {
+            // Bundle clean-room master assets declared in manifests/assets_manifest.json
+            assets.srcDirs(rootProject.file("../../assets"))
+        }
+    }
+
     packaging {
         jniLibs {
             // Required for Android 15+ 16 KB page-aligned uncompressed native libraries
