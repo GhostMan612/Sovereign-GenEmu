@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sovereign GenEmu — Offline Genesis WASM</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b101a;
+        --panel: #141c2b;
+        --border: #24324a;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        overflow: hidden;
+      }
+      .shell {
+        display: grid;
+        grid-template-rows: auto 1fr;
+        height: 100%;
+        width: 100%;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 16px;
+        background: rgba(11, 16, 26, 0.92);
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        min-width: 0;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+      }
+      #status {
+        font-size: 12px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      button,
+      .file-btn {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary,
+      .file-btn.primary {
+        border-color: var(--accent);
+        color: #08121e;
+        background: var(--accent);
+      }
+      button:hover,
+      .file-btn:hover {
+        filter: brightness(1.08);
+      }
+      input[type='file'] {
+        display: none;
+      }
+      .stage {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        overflow: hidden;
+      }
+      .viewport-wrap {
+        position: relative;
+        width: min(100%, calc((100vh - 88px) * 4 / 3));
+        aspect-ratio: 4 / 3;
+        background: #05070c;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+      }
+      canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+      }
+      .scanlines {
+        pointer-events: none;
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        background: repeating-linear-gradient(
+          to bottom,
+          rgba(0, 0, 0, 0) 0px,
+          rgba(0, 0, 0, 0) 2px,
+          rgba(0, 0, 0, 0.22) 3px,
+          rgba(0, 0, 0, 0.22) 4px
+        );
+        transition: opacity 120ms ease;
+      }
+      .scanlines.enabled {
+        opacity: 1;
+      }
+      .menu-popover {
+        position: absolute;
+        top: 12px;
+        right: 16px;
+        display: none;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px;
+        background: rgba(20, 28, 43, 0.96);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        z-index: 10;
+      }
+      .menu-popover.open {
+        display: flex;
+      }
+      .empty-overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        text-align: center;
+        padding: 24px;
+        background: rgba(11, 16, 26, 0.88);
+      }
+      .empty-overlay.hidden {
+        display: none;
+      }
+      .empty-overlay p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+        max-width: 420px;
+      }
+      .empty-overlay .row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .drop-active {
+        outline: 2px dashed var(--accent);
+        outline-offset: -8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div class="brand">
+          <h1>Sovereign GenEmu</h1>
+          <span id="status">100% client-side offline WASM core</span>
+        </div>
+        <div class="actions">
+          <label class="file-btn primary" for="rom-input">Open Local ROM</label>
+          <input id="rom-input" type="file" accept=".md,.gen,.bin,.sg,.smd" />
+          <button id="menu-toggle" type="button">Menu</button>
+        </div>
+      </header>
+      <main id="drop-stage" class="stage">
+        <div id="menu-popover" class="menu-popover">
+          <button id="btn-demo" type="button">Clean-Room Demo</button>
+          <button id="btn-save" type="button">Save State (F5)</button>
+          <button id="btn-load" type="button">Load State (F8)</button>
+          <button id="btn-crt" type="button">CRT: OFF</button>
+          <button id="btn-reset" type="button">Soft Reset</button>
+        </div>
+        <div class="viewport-wrap">
+          <canvas id="screen" width="320" height="224"></canvas>
+          <div id="scanlines" class="scanlines"></div>
+          <div id="empty-overlay" class="empty-overlay">
+            <p>
+              Drop a local Sega Genesis ROM here or launch the clean-room VDP demo. Zero network
+              uploads — SRAM and save states persist locally in IndexedDB.
+            </p>
+            <div class="row">
+              <label class="file-btn primary" for="rom-input">Choose ROM File</label>
+              <button id="btn-demo-hero" type="button">Run Clean-Room Demo</button>
+            </div>
+            <p>Controls: Arrows = D-Pad · Z/X/C = A/B/C · A/S/D = X/Y/Z · Enter = Start · Gamepad supported</p>
+          </div>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
